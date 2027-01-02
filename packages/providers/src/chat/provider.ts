@@ -189,6 +189,7 @@ export function context(
   contextIndex = -1,
   repair = false,
   frozen?: ChatCall['toolProtocolMode'],
+  inventoryEnd?: number,
 ) {
   if (
     protocol !== 'openai' &&
@@ -243,6 +244,18 @@ export function context(
           ]
       converted.splice(position + 1, 0, ...history, ...resume)
     } else converted.splice(position, repair && contextIndex >= 0 ? 1 : 0, ...history)
+  }
+  // Google gateways can reuse complete contents across scene changes. Split at
+  // the renderer's offset, leaving both halves ahead of any signed tool history.
+  if (protocol === 'google' && frozen === 'native_multi' && inventoryEnd) {
+    const text = messages[contextIndex]!.content
+    if (inventoryEnd < text.length)
+      converted.splice(
+        contextIndex,
+        1,
+        { role: 'user', content: text.slice(0, inventoryEnd), timestamp: 0 },
+        { role: 'user', content: text.slice(inventoryEnd), timestamp: 0 },
+      )
   }
   return normalizeContext({
     messages: converted,
@@ -959,7 +972,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           inspection.asOfWorldSeq,
           prepared.historySeqs,
           tools,
-          decision && protocol === 'openai' && options.cacheMode !== 'passive' ? transcript?.outcome : undefined,
+          decision && options.cacheMode !== 'passive' ? transcript?.outcome : undefined,
         )
       })()
       let selected: ReturnType<NonNullable<typeof plan>['preflight']> | undefined
@@ -1072,6 +1085,7 @@ export function createChatProvider(options: ChatProviderOptions): ChatProvider {
           contextIndex,
           prepared.formatRepair,
           windowFirst ? prepared.toolProtocolMode : undefined,
+          window?.inventoryEnd,
         )
         if (window?.tail) input.messages = [...input.messages, ...window.tail]
         // A smaller prompt may cause pi-ai to increase maxTokens. Keep the reservation

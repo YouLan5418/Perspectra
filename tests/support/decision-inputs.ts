@@ -4,8 +4,21 @@ import type { RenderedRequest } from '../../packages/providers/src/chat/wire.ts'
 import { FrozenContext } from '../../packages/providers/src/contexts/frozen.ts'
 import { startStubModel } from './stub-model.ts'
 
-/** Observe the renderer in this process, correlate by exact emitted messages, keep real HTTP bodies untouched.
- * A frozen wake can append an exchange to a prior complete window, so search from the newest user message. */
+function userTexts(body: Record<string, unknown>) {
+  const rows = (body.messages ?? body.contents ?? body.input) as {
+    role?: string
+    content?: string | { text?: string }[]
+    parts?: { text?: string }[]
+  }[]
+  return rows.flatMap(row => {
+    if (row.role !== 'user') return []
+    if (typeof row.content === 'string') return [row.content]
+    return (row.parts ?? row.content ?? []).flatMap(part => (part.text ? [part.text] : []))
+  })
+}
+
+/** Correlate the full sequence of user texts across SDK wrappers. The opening
+ * context alone identifies an older wake when the wire contains a replay. */
 export function captureDecisionInputs() {
   const inputs = new Map<string, RenderedRequest['input']>()
   const prepare = FrozenContext.prototype.prepare
@@ -19,7 +32,7 @@ export function captureDecisionInputs() {
       preflight(...preflight) {
         const selected = plan.preflight(...preflight)
         if (selected.segments.wireAppended)
-          inputs.set(JSON.stringify(preflight[0].messages), structuredClone(selected.rendered.input))
+          inputs.set(JSON.stringify(userTexts(preflight[0])), structuredClone(selected.rendered.input))
         return selected
       },
     }
@@ -39,12 +52,14 @@ export function captureDecisionInputs() {
   })
   onTestFinished(() => spy.mockRestore())
   return (body: Record<string, unknown>) => {
-    const messages = body.messages as { role: string; content: string }[]
-    const appended = inputs.get(JSON.stringify(messages))
-    if (appended) return structuredClone(appended)
-    const row = messages.findLast(m => m.role === 'user' && inputs.has(m.content))
-    if (!row) throw new Error('No matching rendered decision in this HTTP request')
-    return structuredClone(inputs.get(row.content)!)
+    const texts = userTexts(body)
+    const key = texts.at(-1)?.startsWith('【新增经历】')
+      ? JSON.stringify(texts)
+      : texts.findLast(text => inputs.has(text))
+    const split = texts.findIndex(text => text.startsWith('【角色档案】'))
+    const input = key ? inputs.get(key) : split >= 0 && inputs.get(texts[split]! + texts[split + 1])
+    if (!input) throw new Error('No matching rendered decision in this HTTP request')
+    return structuredClone(input)
   }
 }
 
@@ -64,33 +79,9 @@ export function startDecisionStub() {
 export function useModelInput() {
   const resolve = useDecisionInputs()
   return (body: Record<string, unknown>): Record<string, any> => {
-    const rows = (body.messages ?? body.contents ?? body.input) as {
-      role: string
-      content?: string | { text?: string }[]
-      parts?: { text?: string }[]
-    }[]
-    const messages = rows.flatMap(row =>
-      typeof row.content === 'string'
-        ? [row]
-        : (row.parts ?? row.content ?? []).flatMap(part => (part.text ? [{ role: row.role, content: part.text }] : [])),
-    )
-    const user = messages.findLast(row => row.role === 'user')
-    if (
-      typeof user?.content === 'string' &&
-      /^\s*[[{]/u.test(user.content) &&
-      !messages.some(
-        row => row.role === 'user' && typeof row.content === 'string' && row.content.startsWith('【角色档案】'),
-      )
-    )
-      return JSON.parse(user.content)
-    return resolve({
-      body: {
-        messages:
-          rows === body.messages &&
-          rows.some(row => typeof row.content === 'string' && row.content.startsWith('【新增经历】'))
-            ? rows
-            : messages,
-      },
-    })
+    const texts = userTexts(body)
+    const user = texts.at(-1)
+    if (user && /^\s*[[{]/u.test(user) && !texts.some(text => text.startsWith('【角色档案】'))) return JSON.parse(user)
+    return resolve({ body })
   }
 }

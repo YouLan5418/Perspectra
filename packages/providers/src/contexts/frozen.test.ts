@@ -82,7 +82,10 @@ it('keeps literal keys and separates expired rows from the current roster', () =
   expect(render(null, 0)).toEqual(base)
 })
 
-function directDialogue(softLimitTokens = 200000) {
+function directDialogue(
+  softLimitTokens = 200000,
+  serialize: (messages: { role: string; content: unknown }[]) => Record<string, unknown> = messages => ({ messages }),
+) {
   const grants = new Map<number, ContextSourceRef>()
   const past = new Map<number, WorldJsonObject>()
   const dialogue = { session: Symbol() }
@@ -137,14 +140,14 @@ function directDialogue(softLimitTokens = 200000) {
     const outcome: CommittedTurn = {}
     const plan = renderer.prepare(messages, { input, sections: [] }, 1, 'actor', seq, seqs, [], outcome)
     const combine = (choice: typeof plan.initial) => [...choice.messages, ...(choice.tail ?? [])]
-    const payload = { messages: combine(plan.initial) }
+    const payload = serialize(combine(plan.initial))
     const before = structuredClone(payload)
     const selected = plan.preflight(payload, capacity)
     selected.commit()
     expect(payload).toEqual(before)
     const { segments } = selected
     const wire = combine(selected.transport)
-    expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify({ messages: wire })))
+    expect(segments.requestTokens).toBe(estimateRequestTokens(JSON.stringify(serialize(wire))))
     const commit = (reply: string, stated = reply) => {
       add({
         kind: 'observed',
@@ -248,6 +251,37 @@ it('never replays the earlier transcript across a budget rotation', () => {
   expect(third.segments.requestTokens).toBeLessThanOrEqual(600)
   expect(third.wire).toEqual(third.logical)
   expect(third.serialized).not.toMatch(/reply-|石/)
+})
+
+it.each(['input', 'contents', 'messages'])('measures the actual %s envelope when dropping replay', key => {
+  const { send } = directDialogue(200000, messages => {
+    const user = (text: unknown) =>
+      key === 'contents' ? { role: 'user', parts: [{ text }] } : { role: 'user', content: text }
+    const opening = user(messages.find(m => m.role === 'user')!.content)
+    // Responses can expand one assistant into multiple items. Google and Anthropic
+    // can combine several results into one message. Neither has a fixed tail length.
+    const appended = messages.some(m => m.role === 'assistant')
+    const calls =
+      key === 'input'
+        ? [
+            { type: 'function_call' },
+            { type: 'function_call' },
+            { type: 'function_call_output' },
+            { type: 'function_call_output' },
+          ]
+        : [{ role: key === 'contents' ? 'model' : 'assistant' }, user('merged results')]
+    return {
+      system: 'rules',
+      [key]: appended ? [opening, ...calls, user('长'.repeat(4000))] : [opening],
+    }
+  })
+  send('first').commit('ok')
+  const full = send('second', 'closing', 2000)
+  expect(full.segments.wireAppended).toBeUndefined()
+  expect(full.segments.rotation).toBe('append')
+  expect(full.wire).toEqual(full.logical)
+  full.commit('yes')
+  expect(send('third').segments.wireAppended).toBe(true)
 })
 
 function fixture(limit = 200000, selectInput?: Parameters<ReturnType<FrozenContext['prepare']>['preflight']>[2]) {

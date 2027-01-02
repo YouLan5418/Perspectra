@@ -1,5 +1,6 @@
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { characterActionExplanations } from './character-action-explanations.ts'
+import { formatExecutionResult } from './character-execution-result.ts'
 import { renderRequest } from './wire.ts'
 
 function isObject(value: WorldJsonValue | undefined): value is WorldJsonObject {
@@ -56,6 +57,42 @@ function evidence(value: WorldJsonValue): WorldJsonValue {
       .map(([key, item]) => [key, key === 'parameters' || key === 'arguments' ? item : evidence(item)]),
   )
 }
+
+// The status already records success. Only omit the host fallback in action
+// envelopes, never in quoted text, memories, parameters or authored metadata.
+const genericSuccess = formatExecutionResult({ status: 'accepted', reason: null }).description
+function observation(value: WorldJsonValue): WorldJsonValue {
+  if (isObject(value) && isObject(value.content)) {
+    const content = value.content
+    if (
+      typeof content.actionType === 'string' &&
+      content.status === 'accepted' &&
+      content.resultDescription === genericSuccess
+    ) {
+      const { resultDescription: _caption, ...facts } = content
+      return evidence({ ...value, content: facts })
+    }
+  }
+  return evidence(value)
+}
+
+function recentExecutions(value: WorldJsonValue) {
+  if (!isObject(value) || !Array.isArray(value.items)) return evidence(value)
+  const items = value.items.map(row => {
+    if (
+      isObject(row) &&
+      row.evidenceKind === 'actual_execution' &&
+      row.result === 'accepted' &&
+      row.description === genericSuccess
+    ) {
+      const { description: _caption, ...facts } = row
+      return facts
+    }
+    return row
+  })
+  return evidence({ ...value, items })
+}
+
 function cognitionText(cognition: WorldJsonObject): WorldJsonObject {
   return Object.fromEntries(
     Object.entries(cognition)
@@ -84,8 +121,15 @@ function itemBoundaries(
     !Array.isArray(items.lastObserved)
   )
     return items
+  const custody = items.current.length
+    ? 'current 中 holderId 等于你的 characterId 才由你保管，无需一直握着。其他物品不能写成已从自己口袋取出。' +
+      '取得、转交或解除保管须交互成功，触碰、临时托起查看不改变保管。'
+    : ''
+  const past = items.lastObserved.length ? 'lastObserved 只代表上次所见，当前归属与位置未确认。' : ''
   return {
     ...items,
+    narrativeBoundaryNote:
+      custody + past + '未列出的物品不代表你已知其归属或位置。你仍可误认、说谎、回忆、假设或尝试。',
     current: items.current.map(row => {
       if (
         !isObject(row) ||
@@ -95,19 +139,12 @@ function itemBoundaries(
         return row
       return {
         ...row,
-        narrativeBoundary:
-          row.holderId === actorId
-            ? '当前由你保管；无需一直握在手中，转交保管须经过交互成功结算。'
-            : '当前不由你保管；不能客观描写你已从随身口袋取出，或已取得、转交其保管。',
+        narrativeBoundary: row.holderId === actorId ? '当前由你保管' : '当前不由你保管',
       }
     }),
     lastObserved: items.lastObserved.map(row =>
-      isObject(row) && typeof row.entityId === 'string'
-        ? { ...row, narrativeBoundary: '仅有上次观察，当前归属与位置未确认；不能把旧观察写成现在的客观事实。' }
-        : row,
+      isObject(row) && typeof row.entityId === 'string' ? { ...row, narrativeBoundary: '当前归属与位置未确认' } : row,
     ),
-    narrativeBoundaryNote:
-      '以上只约束当下客观的受控结果，不改变角色原有认识；仍可误认、说谎、回忆、假设或尝试。触碰、临时托起查看不等于取得或解除保管。未列出的物品不代表你已知其归属或位置，不能仅凭旧话或提及就补成当前可见事实。',
   }
 }
 /** Final model-only presentation. Host requests, memory evidence and commits retain their original fields. */
@@ -140,7 +177,10 @@ export function characterRequest(
       history.push({
         seq,
         observer: kind === 'observed' && isObject(payload) ? payload.observerId : undefined,
-        entry: { kind, content: evidence(payload ?? fallback) },
+        entry: {
+          kind,
+          content: kind === 'observed' ? observation(payload ?? fallback) : evidence(payload ?? fallback),
+        },
       })
     }
   }
@@ -153,7 +193,7 @@ export function characterRequest(
   const actor = isObject(character) ? character.characterId : undefined
   const stimulus = Array.isArray(dynamic.stimulus)
     ? dynamic.stimulus.flatMap((item): WorldJsonValue[] => {
-        const full = evidence(item)
+        const full = observation(item)
         if (
           !isObject(item) ||
           typeof actor !== 'string' ||
@@ -190,7 +230,7 @@ export function characterRequest(
       })
     : dynamic.stimulus === undefined
       ? undefined
-      : evidence(dynamic.stimulus)
+      : observation(dynamic.stimulus)
   const context: WorldJsonObject = {
     ...(profile === undefined ? {} : { character: profile }),
     history: history.map(row => row.entry),
@@ -213,7 +253,7 @@ export function characterRequest(
       : { items: itemBoundaries(dynamic.items, isObject(character) ? character.characterId : undefined)! }),
     ...(dynamic.recentExecutionEvidence === undefined
       ? {}
-      : { recentExecutionEvidence: evidence(dynamic.recentExecutionEvidence) }),
+      : { recentExecutionEvidence: recentExecutions(dynamic.recentExecutionEvidence) }),
     ...(stimulus === undefined ? {} : { stimulus }),
     ...(isObject(character) && character.locationId !== undefined ? { locationId: character.locationId } : {}),
   }
@@ -229,12 +269,14 @@ export function characterRequest(
   return {
     context: { ...context, ...(explanations.length ? { actionExplanations: explanations } : {}) },
     ...stage,
-    ...(!isObject((stage as WorldJsonObject).result)
+    ...(!isObject(result)
       ? {}
       : {
           result: Object.fromEntries(
-            Object.entries((stage as WorldJsonObject).result as WorldJsonObject).filter(
-              ([key]) => !['operationId', 'eventRefs'].includes(key),
+            Object.entries(result).filter(
+              ([key, value]) =>
+                !['operationId', 'eventRefs'].includes(key) &&
+                !(key === 'description' && result.status === 'accepted' && value === genericSuccess),
             ),
           ),
         }),

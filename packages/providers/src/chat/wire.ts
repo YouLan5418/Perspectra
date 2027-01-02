@@ -77,7 +77,7 @@ const labels = new Map(
   }),
 )
 const reference = ['knowledge', 'knownStatusNote', 'communicationInstruction', 'autonomy', 'expressions']
-export const sceneFields = [
+const current = [
   'cognition',
   'claims',
   'goals',
@@ -90,12 +90,8 @@ export const sceneFields = [
   'statusChanges',
   'items',
   'scene',
-]
-const current = [
   'activity',
   'expressionPolicy',
-  // A grant can change on every decision, even when the tool declarations do not.
-  // Keep it after the authorized history delta, never in the reference prefix.
   'turnQueries',
   'actionRules',
   'affordances',
@@ -110,6 +106,28 @@ const plain = (value: WorldJsonValue) => (typeof value === 'string' && value.len
 function describe(name: string, value: WorldJsonValue) {
   if (!labels.has(name)) return JSON.stringify(value)
   const record = object(value)
+  // Inspection retains the explicit per-row custody label. On the wire the
+  // shared rule interprets holderId in current and lastObserved separately.
+  if (
+    name === 'items' &&
+    record?.narrativeBoundaryNote &&
+    Array.isArray(record.current) &&
+    Array.isArray(record.lastObserved)
+  ) {
+    const facts = (row: WorldJsonValue) => {
+      const item = object(row)
+      if (!item || !('narrativeBoundary' in item)) return row
+      const { narrativeBoundary: _label, ...rest } = item
+      return rest
+    }
+    const { narrativeBoundaryNote, current, lastObserved, ...other } = record
+    return JSON.stringify({
+      narrativeBoundaryNote,
+      current: current.map(facts),
+      lastObserved: lastObserved.map(facts),
+      ...other,
+    })
+  }
   if (name === 'knowledge' && Array.isArray(record?.entries)) {
     const { entries, ...rest } = record
     return (
@@ -147,7 +165,7 @@ export function renderRequest(
   notes: [number, string][] = [],
   appendOnly = false,
   baselineRows?: number,
-  unchangedScene = false,
+  beforeDelta: readonly string[] = [],
 ) {
   const { context, ...stage } = input
   const sections: RequestSection[] = []
@@ -210,9 +228,13 @@ export function renderRequest(
   if (gameplay) field('gameplay', context.gameplay, gameplay.roster)
   boundaries.push(content.length)
   content += '\n【当前处境】'
-  if (unchangedScene) for (const key of sceneFields) field(key)
-  if (split) field('history', history.slice(baselineRows), undefined, true)
-  if (!unchangedScene) for (const key of sceneFields) field(key)
+  // Only the order is frozen. Every value, including the permitted menu, is read
+  // from this decision's context and stays in the current-situation segment.
+  for (const key of beforeDelta) field(key)
+  if (split) {
+    field('history', history.slice(baselineRows), undefined, true)
+    content += '\n【当前处境（续）】'
+  }
   for (const key of current) field(key)
   for (const key of Object.keys(context)) if (key !== 'stimulus') field(key)
   for (const [key, v] of Object.entries(stage)) field(key, v, typeof v === 'boolean' ? (v ? '是' : '否') : undefined)

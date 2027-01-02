@@ -45,7 +45,7 @@ const detail = await response.json()
 
 核对长会话时，`segments.requestTokens` 对应最终采用的请求。可归档原文不足一批时，旧消息或重复状态导致的超限可以在本地消除。单独去掉多轮消息时仍可能显示 `rotation: append`，但没有 `wireAppended: true`。若按当前授权重新生成基线，会显示 `rotation: budget`，`epoch` 增加，`deltaCount` 归零。两种情况都可以从本次消息继续追加。窗口轮换本身不能证明发生了长期记忆归档。
 
-官方 OpenAI 兼容 Chat 的普通角色决策在原生多工具模式下默认尝试[跨唤醒追加](model-protocols.md#角色缓存适配与观测)，移动用地点 ID，交互用候选编号。源码宿主显式传入 `frozenContext: { softLimitTokens: 16000 }` 时移动也用编号，并采用自定软上限。每个角色在当前实例中独立组织请求。`rotation: append` 表示沿用逻辑窗口，`wireAppended: true` 表示请求保留了上次的完整消息列表。分段按用途统计，同一段的内容在实际请求中可能分开放置。
+官方模型通道的四种协议在原生多工具模式下默认尝试[跨唤醒追加](model-protocols.md#角色缓存适配与观测)，移动用地点 ID，交互用候选编号。源码宿主显式传入 `frozenContext: { softLimitTokens: 16000 }` 时移动也用编号，并采用自定软上限。每个角色在当前实例中独立组织请求。`rotation: append` 表示沿用逻辑窗口，`wireAppended: true` 表示请求保留了上次的完整消息列表。分段按用途统计，同一段的内容在实际请求中可能分开放置。
 
 | 分段 | 核对内容 |
 | --- | --- |

@@ -3,7 +3,7 @@ import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contract
 import { estimateRequestTokens, type ContextSegments } from '../chat/request-inspector.ts'
 import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { objectValue } from '../chat/value.ts'
-import { renderRequest, sceneFields, type RenderedRequest, type ChatMessage } from '../chat/wire.ts'
+import { renderRequest, type RenderedRequest, type ChatMessage } from '../chat/wire.ts'
 import { dialogueHistory, type DialogueHistory, type DialogueTurn } from './dialogue.ts'
 
 type Change = { sourceSeq: number; value: WorldJsonObject }
@@ -28,12 +28,13 @@ export interface EpochOptions {
 }
 type Epoch = {
   dialogue?: DialogueHistory
+  inventoryEnd?: number | undefined
   number: number
   scope: string
   contract: string
   through: number
   baseline: number
-  layout?: { reference: string; beforeReference: number; longerHistory: boolean; scene?: string }
+  layout?: { reference: string; beforeReference: number; longerHistory: boolean; stable: (string | undefined)[] }
   sources: readonly ContextSourceRef[]
   history: Map<number, WorldJsonObject>
   excerpts: { seq: number; text: string; row: WorldJsonObject }[]
@@ -41,6 +42,24 @@ type Epoch = {
 }
 const tokens = (value: unknown) => estimateRequestTokens(JSON.stringify(value))
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+// Keep object properties with the inventory. Frequently changing groups come
+// last. The short actionIndex always stays near the stimulus, even for stable menus.
+const sceneGroups = [
+  ['knownComponents', 'items'],
+  ['cognition', 'claims', 'goals', 'understandings', 'memories', 'mindPolicies'],
+  ['knownStatus', 'statusChanges'],
+  ['locationId', 'scene'],
+  ['turnQueries'],
+  ['expressionPolicy', 'actionRules'],
+  ['affordances', 'actionExplanations'],
+  ['activity'],
+]
+
+function sceneSignature(keys: string[], context: WorldJsonObject) {
+  const visible = keys.filter(key => context[key] !== undefined)
+  return visible.length ? digest(visible.map(key => [key, context[key]])) : undefined
+}
 
 function notice(row: WorldJsonObject) {
   const value = objectValue(objectValue(row.content)?.content)?.eventNotice
@@ -69,6 +88,21 @@ function weight(value: unknown) {
   let n = 0
   for (const char of JSON.stringify(value)) n += char.codePointAt(0)! < 128 ? 1 : 3
   return n
+}
+
+// A replay starts with system instructions and one user window. The SDK can split
+// an assistant into several calls or merge their results. Measure up to the first
+// reply on the serialized request, keeping every protocol and cache wrapper.
+function openingWeight(wire: Record<string, unknown>) {
+  for (const key of ['messages', 'input', 'contents']) {
+    const items = wire[key]
+    if (!Array.isArray(items)) continue
+    const end = items.findIndex(
+      item => item.role === 'assistant' || item.role === 'model' || item.type === 'function_call',
+    )
+    if (end > 0) return weight({ ...wire, [key]: items.slice(0, end) })
+  }
+  throw new TypeError('Missing replay boundary')
 }
 
 // 只在已授权投影内排序。优先保留直接持有物和可展开的容器，再放其他现场物品与上次所见。
@@ -178,7 +212,7 @@ export class FrozenContext {
       mindPolicies: { activeHabits: [...view.activeHabits], activeSentinels: [...view.activeSentinels] },
     }
     // All budget candidates share this grant. Compare once, without retaining the old view.
-    const scene = digest(Object.fromEntries(sceneFields.map(name => [name, live[name]])))
+    const scene = sceneGroups.map(keys => sceneSignature(keys, live))
     const make = (
       epoch: Epoch,
       reason: Frame['rotation'],
@@ -196,16 +230,19 @@ export class FrozenContext {
         const at = entries.findIndex(([seq]) => seq === seqs[i])
         return at < 0 ? [] : [[at, note]]
       })
-      // Keep the current view before new observations only while every field still matches.
-      // After a change put history first for the rest of this window. Never reuse the old view.
-      const signature = items ? digest([scene, items]) : scene
-      const unchanged = reason !== 'append' || signature === last?.layout?.scene
-      const block = renderRequest({ ...input, context }, notes, false, beforeReference, unchanged)
+      // Once changed or withdrawn, a group stays after the growing history until rotation.
+      // Compare item summaries as actually displayed, independently of the full candidate.
+      const stable = sceneGroups.map((keys, i) => {
+        const signature = items && keys.includes('items') ? sceneSignature(keys, context) : scene[i]
+        return reason !== 'append' || signature === last?.layout?.stable[i] ? signature : undefined
+      })
+      const beforeDelta = sceneGroups.filter((_, i) => stable[i]).flat()
+      const block = renderRequest({ ...input, context }, notes, false, beforeReference, beforeDelta)
       const boundaries = block.rendered.boundaries!
       const reference = block.content.slice(boundaries[2], boundaries[3])
       const delta = block.rendered.sections.find(section => section.name === 'historyDelta')
       const layout = {
-        ...(unchanged && { scene: signature }),
+        stable,
         reference: digest(reference),
         beforeReference,
         longerHistory: !!delta && delta.end - delta.start > reference.length,
@@ -254,7 +291,17 @@ export class FrozenContext {
         )
       : compact
     const replay = normal.epoch.dialogue?.tail.length ? normal.epoch.dialogue : undefined
-    const initial = Object.freeze({ messages: replay?.messages ?? normal.messages, tail: replay?.tail })
+    // A replay must reuse the original message boundary, even when the current
+    // logical window contains a different number of history rows.
+    const transportFor = (frame: Frame, previousDialogue?: DialogueHistory) =>
+      Object.freeze({
+        messages: previousDialogue?.messages ?? frame.messages,
+        tail: previousDialogue?.tail,
+        inventoryEnd: previousDialogue
+          ? last?.inventoryEnd
+          : frame.rendered.sections.find(section => section.name === 'items')?.end,
+      })
+    const initial = transportFor(normal, replay)
     const preflight = (
       wire: Record<string, unknown>,
       capacity?: number,
@@ -263,17 +310,8 @@ export class FrozenContext {
       if (!view.valid(normal.epoch.sources)) throw new TypeError('Expired decision window')
       const limit = Math.min(softLimitTokens, capacity ?? Infinity)
       const total = weight(wire)
-      // Replay is restricted to plain OpenAI Chat messages. Other protocols differ only
-      // in their fixed wrappers, which remain in the measured SDK request.
-      // The SDK may wrap the opening system message for prompt caching. Keep those
-      // exact wrappers when accounting for a local rebuild without the appended turns.
-      const logical =
-        replay && Array.isArray(wire.messages)
-          ? weight({ ...wire, messages: wire.messages.slice(0, -replay.tail.length) }) -
-            weight(replay.messages[index]!.content) +
-            normal.weight
-          : total
-      const overhead = logical - normal.weight
+      const overhead = replay ? openingWeight(wire) - weight(replay.messages[index]!.content) : total - normal.weight
+      const logical = overhead + normal.weight
       const size = (f: Frame) => Math.ceil((overhead + f.weight) / 3)
       let frame = normal
       let appended = !!replay && Math.ceil(total / 3) <= limit
@@ -339,7 +377,7 @@ export class FrozenContext {
         requestTokens,
         softLimitTokens,
       }
-      const transport = appended ? initial : Object.freeze({ messages: frame.messages, tail: undefined })
+      const transport = appended ? initial : transportFor(frame)
       return {
         segments,
         transport,
@@ -353,7 +391,11 @@ export class FrozenContext {
           const { dialogue, ...base } = epoch
           this.#epoch =
             dialogue && actualTokens <= softLimitTokens
-              ? { ...base, dialogue: appended ? dialogue : { ...dialogue, messages: frame.messages, tail: [] } }
+              ? {
+                  ...base,
+                  inventoryEnd: transport.inventoryEnd,
+                  dialogue: appended ? dialogue : { ...dialogue, messages: frame.messages, tail: [] },
+                }
               : base
         },
       }

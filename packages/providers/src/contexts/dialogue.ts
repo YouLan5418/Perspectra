@@ -59,9 +59,7 @@ function exchange(last: DialogueHistory, additions: WorldJsonObject[]) {
   }
   const reply: AssistantMessage = {
     role: 'assistant',
-    api: 'openai-completions',
-    provider: 'openai',
-    model: 'committed',
+    ...(last.outcome.origin ?? { api: 'openai-completions', provider: 'openai', model: 'committed' }),
     timestamp: 0,
     stopReason: calls.length ? 'toolUse' : 'stop',
     usage: {

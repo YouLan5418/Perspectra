@@ -37,6 +37,7 @@ export function turnToolDeclarations() {
 // Never retain the assistant message (reasoning, signatures), query output or
 // private operation receipts in a provider's cross-activation history.
 export interface CommittedTurn {
+  origin?: Pick<AssistantMessage, 'api' | 'provider' | 'model'>
   calls?: { id: string; name: string; args: WorldJsonObject }[]
 }
 
@@ -190,12 +191,16 @@ export function completeTurnTools(
             (turn.replayableActions?.has(call.id) && receipt.kind === 'world_action'))
         )
       })
-    )
+    ) {
+      // pi-ai joins a Responses call_id and the response-local item id with "|".
+      // Only the call_id belongs in a new wake, after matching the full receipt above.
+      const responses = turn.outcome.origin?.api === 'openai-responses'
       turn.outcome.calls = turn.pending.map(({ id, name, arguments: args }) => ({
-        id,
+        id: responses ? id.split('|', 1)[0]! : id,
         name,
         args: structuredClone(args) as WorldJsonObject,
       }))
+    }
     delete turn.outcome
     delete turn.replayableActions
   }
@@ -276,6 +281,8 @@ export function turnTranscript(
       state.singleDecision = call.toolProtocolMode === 'native_multi' && call.catalog?.singleDecision === true
       state.pending = message.content.filter(block => block.type === 'toolCall')
       if (outcome) {
+        // Preserve wire IDs even on gateways where pi-ai normalizes foreign calls.
+        outcome.origin = { api: message.api, provider: message.provider, model: message.model }
         state.outcome = outcome
         state.replayableActions = new Set()
         for (const tool of state.pending) {

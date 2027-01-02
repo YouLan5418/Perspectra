@@ -16,7 +16,7 @@ The desktop launcher accepts v5 source directories and ZIP files. On first impor
 
 Character turns try native tool calls first. If the endpoint explicitly rejects the tool format and the call budget permits, automatic mode tries a single tool. Pin a format under Advanced settings in the Launcher connection editor. See [model protocols](docs/current/model-protocols.md) (Chinese).
 
-For OpenAI-compatible Chat with native tools, the built-in provider tries to reuse each character’s previous messages across wake-ups. It appends confirmed actions and new observations when the current permissions and preset still allow it. Select the passive cache setting to opt out. See [character prompt caching](docs/current/model-protocols.md#角色缓存适配与观测) (Chinese).
+With native tools, the built-in provider tries to reuse each character’s previous messages across wake-ups on all four protocols. It appends confirmed actions and new observations when the current permissions and preset still allow it. Select the passive cache setting to opt out. See [character prompt caching](docs/current/model-protocols.md#角色缓存适配与观测) (Chinese).
 
 ## How is it different from ordinary AI roleplay?
 
@@ -47,7 +47,7 @@ Each round flows through action proposal, rule adjudication, location-scoped del
 >
 > Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. For earlier small-sample validation records, see the [historical status snapshot (2026-10)](docs/archive/snapshots/PROJECT-STATE.en.md).
 
-[Frozen context](docs/current/creator-debug-api.md#角色心智) appends authorized observations and list entries such as forum posts for each character. Native Chat uses location IDs for movement and current choice numbers for interactions by default. An explicit numbered menu also uses numbers for movement. Public tool definitions stay stable across activity transitions. The host checks each call against the current permissions and choices. Each activity step accepts one expression, one action or silence. In ordinary turns that allow further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
+[Frozen context](docs/current/creator-debug-api.md#角色心智) appends authorized observations and list entries such as forum posts for each character. Native tool calls use location IDs for movement and current choice numbers for interactions by default. An explicit numbered menu also uses numbers for movement. Public tool definitions stay stable across activity transitions. The host checks each call against the current permissions and choices. Each activity step accepts one expression, one action or silence. In ordinary turns that allow further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
 
 ## External program integration & runtime extensibility (experimental)
 

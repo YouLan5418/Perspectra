@@ -1,9 +1,82 @@
 import { expect, it } from 'vitest'
 import type { WorldJsonObject } from '@perspectra/sdk/contracts'
 import { characterRequest, characterRequestText } from './character-context-text.ts'
+import { formatExecutionResult } from './character-execution-result.ts'
 import { characterTurnCall } from './character-turn-call.ts'
 import { presetCall } from './preset-runtime.ts'
 const source = { sourceKind: 'reported_speech', sourceId: 'event:private', sourceHash: 'sha256:internal' }
+
+const success = formatExecutionResult({ status: 'accepted', reason: null })
+
+it('omits the generic success caption without losing observed speech, focus, movement or the continuation', () => {
+  const speech = { scope: 'direct', addresseeIds: ['a'], segments: [{ type: 'speech', text: '去图书馆吗？' }] }
+  const spoken = { actorId: 'b', actionType: 'speak', status: 'accepted', speech }
+  const movement = { characterId: 'b', toLocationId: 'library' }
+  const moved = { actorId: 'b', actionType: 'move', status: 'accepted', movement }
+  const observations = [spoken, moved].map((content, i) => ({
+    sourceSeq: i + 10,
+    value: { observerId: 'a', content: { ...content, resultDescription: success.description! } },
+  }))
+  const evidence = {
+    actorId: 'b',
+    actionType: 'move',
+    result: 'accepted',
+    evidenceKind: 'actual_execution',
+    ...movement,
+  }
+  const action = { actionType: 'move', parameters: { locationId: 'library' } }
+  const request = {
+    context: {
+      character: { characterId: 'a' },
+      observations,
+      stimulus: [observations[0]!.value],
+      recentExecutionEvidence: { items: [{ ...evidence, description: success.description! }] },
+    },
+    result: { ...success, action, instruction: '只可表达。' },
+    continuation: true,
+  }
+  const before = structuredClone(request)
+  const seqs: number[] = []
+  const rendered = characterRequest(request, undefined, seqs)
+  expect(characterRequestText(request)).not.toContain(success.description)
+  expect(seqs).toEqual([10, 11])
+  expect(rendered.context.history).toEqual([spoken, moved].map(content => ({ kind: 'observed', content: { content } })))
+  expect(rendered.context.stimulus).toEqual([{ content: spoken }])
+  expect(rendered.context.recentExecutionEvidence).toEqual({ items: [evidence] })
+  expect(rendered.result).toEqual({ status: 'accepted', action, instruction: '只可表达。' })
+  expect(request).toEqual(before)
+})
+
+it('preserves authored text, rejection reasons and specific feedback even when they quote the caption', () => {
+  const action = { actionType: 'interact', parameters: { description: success.description! } }
+  const specific = { ...action, status: 'accepted', resultDescription: success.description + ' 门已开启。' }
+  const rejected = { ...action, status: 'rejected', resultDescription: success.description! }
+  const notice = { resultDescription: success.description!, status: 'accepted' }
+  const stimulus = [specific, rejected, notice].map(content => ({ content }))
+  const memories = [{ text: success.description! }]
+  const result = { action, status: 'rejected', description: '门锁着。' }
+  const request = { context: { stimulus, memories }, result }
+  const rendered = characterRequest(request)
+  expect(rendered.context.stimulus).toEqual(stimulus)
+  expect(rendered.context.memories).toEqual(memories)
+  expect(rendered.result).toEqual(result)
+})
+
+it('explains custody once for the whole list while keeping each visible holder and the last-observed distinction', () => {
+  const current = Array.from({ length: 32 }, (_, i) => ({
+    entityId: 'key-' + i,
+    holderId: i === 0 ? 'a' : i === 1 ? 'b' : null,
+  }))
+  const lastObserved = [{ entityId: 'ring', holderId: 'a', note: '昨天看到的' }]
+  const context = { character: { characterId: 'a' }, items: { current, lastObserved, truncatedCount: 4 } }
+  const wire = characterRequestText({ context })
+  const items = JSON.parse(wire.split('\n物品\n')[1]!.split('\n')[0]!)
+  expect(items).toEqual({ ...context.items, narrativeBoundaryNote: expect.any(String) })
+  expect(items.narrativeBoundaryNote).toMatch(/current.*holderId.*characterId.*保管/)
+  expect(items.narrativeBoundaryNote).toMatch(/lastObserved.*未确认/)
+  expect(wire.match(/口袋/g)).toHaveLength(1)
+  expect(wire).not.toContain('"narrativeBoundary":')
+})
 it('keeps decision correlation in the inspector without varying the prompt or hiding authored fields', () => {
   const render = (decisionId: string) => {
     const request = {

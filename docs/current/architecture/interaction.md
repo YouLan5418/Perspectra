@@ -58,7 +58,7 @@ NPC 的发布范围可选 `scene_public`（公开）、`direct`（仅指定对�
 
 ## 物品 Context 边界提示
 
-2026-10-17 核对：例如角色已获授权看到钥匙由玩家保管，最终模型文本会提醒“当前不由你保管”，避免把取出或转交保管直接描写成已完成。角色自己保管时提示转交仍需交互成功；`lastObserved` 只提示当前归属和位置未确认。误认、说谎、回忆、假设、尝试及普通接触仍允许。
+角色上下文的结构化物品行用 `narrativeBoundary` 标注已知的保管关系。[发送给模型的清单](../../../packages/providers/src/chat/wire.ts)只在开头写一份 `narrativeBoundaryNote`。在 `current` 中，只有 `holderId` 等于角色自身 `characterId` 才算由其保管。取得、转交或解除保管须经交互成功结算。`lastObserved` 中的旧信息不能确认当前归属和位置。角色仍可误认、说谎、回忆、假设、尝试或普通接触物品。
 
 [物品投影](../../../packages/core/src/application/character-visible-items.ts)只给已有授权行补上作者定义的名称；[模型文本](../../../packages/providers/src/chat/character-context-text.ts)在副本中添加提示，不从玩家提及生成新的物品行或否定事实，不泄露未观察到的持有人，不把提示写成观察、记忆来源或权威事件。没有新状态机制、额外模型调用或语义审查阶段，规则与事件仍负责裁定保管变化。
 

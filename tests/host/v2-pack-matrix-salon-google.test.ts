@@ -364,6 +364,7 @@ it('迷雾沙龙牌局：组合 67 件藏品，在 Google 原生工具回合中�
   expect((await compile()).packHash).toBe(pack.packHash)
 
   const decisions: { actor: string; context: WorldJsonObject; wire: string }[] = []
+  const inventories = new Map<string, string>()
   let reply = ''
   const signature = 'c2Fsb24tc2lnbmF0dXJl'
   const server = await startFakeProvider('google', (call, wire) => {
@@ -371,6 +372,9 @@ it('迷雾沙龙牌局：组合 67 件藏品，在 Google 原生工具回合中�
     if (Array.isArray(input.evidence)) return { tool: { updates: [] } }
     const context = input.context as WorldJsonObject
     const actor = String((context.character as WorldJsonObject).characterId)
+    const contents = call.body.contents as { role: string; parts: { text?: string }[] }[]
+    const opening = contents[0]!.parts[0]!.text!
+    if (!inventories.has(actor)) inventories.set(actor, opening)
     decisions.push({ actor, context, wire })
     if (decisions.length === 1) {
       return {
@@ -448,6 +452,11 @@ it('迷雾沙龙牌局：组合 67 件藏品，在 Google 原生工具回合中�
     expect(decisions).toHaveLength(before + 1)
     const { actor, context, wire } = decisions[before]!
     expect(actor).toBe(guest)
+    const { contents } = JSON.parse(wire)
+    expect(contents[0].parts[0].text).toBe(inventories.get(guest))
+    expect(contents[0].parts[0].text).toContain('entity:chip-29')
+    expect(contents[0].parts[0].text).not.toContain('当前活动')
+    expect(contents[1]).toMatchObject({ role: 'user', parts: [{ text: expect.stringContaining('当前活动') }] })
     for (const data of [JSON.stringify(context), wire]) {
       expect(cards.filter(card => data.includes(card))).toEqual([cards[index + 1]])
       expect(data).not.toMatch(/entity:amber|鎏金密函/)

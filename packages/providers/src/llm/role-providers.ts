@@ -151,7 +151,7 @@ export function createRoleProviders(
       String(c.actorId),
       createChatProvider({
         ...decisionTarget(String(c.actorId)),
-        ...(epoch ? { epoch } : {}),
+        ...(epoch && (!epoch.automatic || epoch.automatic(c.actorId)) ? { epoch } : {}),
         inspector,
         timeoutMs,
         ...(onAttempt ? { onAttempt } : {}),

@@ -1042,11 +1042,7 @@ export class WorldHostCore implements HostRuntime {
     ) {
       const automatic = (id: string) => {
         const connection = options.models.characters[id]?.decision ?? options.models.default.decision
-        return (
-          connection.protocol === 'openai' &&
-          (connection.toolProtocolMode ?? 'native_multi') === 'native_multi' &&
-          connection.cacheMode !== 'passive'
-        )
+        return (connection.toolProtocolMode ?? 'native_multi') === 'native_multi' && connection.cacheMode !== 'passive'
       }
       if (this.#characterIds.some(automatic))
         this.#epochSettings = {
