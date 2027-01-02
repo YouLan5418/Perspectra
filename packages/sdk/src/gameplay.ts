@@ -112,6 +112,53 @@ export type GameplayEffect =
   | GameplayWorldEventEffect
   | { readonly kind: 'status-result'; readonly result: WorldJsonObject }
   | { readonly kind: 'activity-result'; readonly activityKey: string; readonly result: WorldJsonObject }
+  | {
+      readonly kind: 'component'
+      readonly changes: readonly {
+        readonly target: { readonly kind: 'entity' | 'location'; readonly id: string }
+        readonly key: string
+        readonly value: WorldJsonValue
+      }[]
+      readonly reveals?: readonly {
+        readonly observerId: string
+        readonly target: { readonly kind: 'entity' | 'location'; readonly id: string }
+        readonly key: string
+        readonly value?: WorldJsonValue
+      }[]
+      readonly description?: string
+    }
+  | {
+      readonly kind: 'object'
+      readonly op: 'create'
+      readonly templateId: string
+      readonly parent: { readonly kind: 'location' | 'character' | 'entity'; readonly id: string }
+      readonly appearance?: string
+      readonly name?: string
+      readonly access?: { readonly open: boolean; readonly transparent: boolean }
+    }
+  | {
+      readonly kind: 'object'
+      readonly op: 'reparent'
+      readonly entityId: string
+      readonly toParent: { readonly kind: 'location' | 'character' | 'entity'; readonly id: string }
+    }
+  | {
+      readonly kind: 'object'
+      readonly op: 'set-access'
+      readonly entityId: string
+      readonly open: boolean
+    }
+  | {
+      readonly kind: 'object'
+      readonly op: 'set-kind'
+      readonly entityId: string
+      readonly appearance: string
+    }
+  | {
+      readonly kind: 'object'
+      readonly op: 'remove'
+      readonly entityId: string
+    }
 
 export interface GameplayAfterActionInput<TState extends WorldJsonObject, TOutcome extends WorldJsonValue> {
   readonly operationId: string
@@ -457,6 +504,19 @@ export interface GameplayDefinition<
   readonly version: string
   readonly requiredServices: readonly (keyof HostServices)[]
   readonly states?: readonly StatusDefinition[]
+  /** 可选对象与地点组件声明（显式带对象作用域，与旧 StatusDefinition 独立存储与校验）。 */
+  readonly components?: readonly {
+    readonly key: string
+    readonly label: string
+    readonly scope: 'entity' | 'location'
+    readonly type: 'number' | 'string' | 'boolean' | 'object' | 'array' | 'null'
+    readonly schema?: WorldJsonObject
+    readonly templateIds?: readonly string[]
+    readonly entityIds?: readonly string[]
+    readonly locationIds?: readonly string[]
+    readonly alwaysKnown?: boolean
+    readonly playerTruth?: boolean
+  }[]
   /** Imports checked once at assembly. Access is limited to current actor knowledge and owner-approved proposals. */
   readonly stateReferences?: readonly StateReference[]
   readonly activities?: readonly GameplayActivityDefinition<TActivityOutcome>[]
@@ -486,7 +546,18 @@ export interface GameplayDefinition<
   /** Optional pure wakeup sources. Nominations only propose opportunities and owned stimulus sequences. */
   readonly wakeupSources?: readonly WakeupSource[]
   /** Explicit physical resources a trusted rule may affect beyond the acting character. */
-  readonly physicalEffects?: { readonly characters: readonly string[]; readonly entities: readonly string[] }
+  readonly physicalEffects?: {
+    readonly characters: readonly string[]
+    readonly entities: readonly string[]
+    /** 允许改变开关状态的容器实体 ID（或其模板 ID，经由 Core 写权复核）。 */
+    readonly containers?: readonly string[]
+    /** 允许运行时创建的实体模板 ID 列表。 */
+    readonly createTemplates?: readonly string[]
+    /** 允许销毁的静态实体 ID 列表。 */
+    readonly removeEntities?: readonly string[]
+    /** 允许销毁的动态实体模板 ID 列表。 */
+    readonly removeTemplates?: readonly string[]
+  }
   /** Existing status admission data, attached to registered operations rather than a separate executor. */
   readonly statusPolicy?: {
     readonly characterIds: readonly string[]

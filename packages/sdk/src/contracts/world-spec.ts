@@ -10,6 +10,8 @@ import type { WorldHash, WorldJsonObject, WorldJsonValue } from './world-json.ts
 export interface LocationSpec extends WorldJsonObject {
   readonly locationId: string
   readonly name: string
+  /** 可选有限出口列表；省略时保持 L0/L1 全连通移动语义。 */
+  readonly exits?: readonly string[]
 }
 /** `name` is an author-supplied player-facing label for Entities. It never selects a definition or changes state. */
 export interface EntitySpec extends WorldJsonObject {
@@ -17,6 +19,12 @@ export interface EntitySpec extends WorldJsonObject {
   readonly locationId: string
   readonly kind: string
   readonly name?: string
+  /** 可选不可变模板身份，用于按模板绑定规则与组件。 */
+  readonly templateId?: string
+  /** 可选直接父节点（容器嵌套或初始持有）；省略时默认为 locationId 所在地点。 */
+  readonly parent?: { readonly kind: 'location' | 'character' | 'entity'; readonly id: string }
+  /** 可选容器访问几何；省略时表示非容器普通实体。 */
+  readonly access?: { readonly open: boolean; readonly transparent: boolean }
 }
 export interface CharacterSpec extends WorldJsonObject {
   readonly characterId: CharacterId
@@ -85,6 +93,13 @@ export interface CompiledWorldManifest extends WorldJsonObject {
   readonly registries: ManifestRegistries
   readonly locations: readonly LocationSpec[]
   readonly entities: readonly EntitySpec[]
+  /** 可选动态实体模板清单；省略时表示世界不启用动态实体创建。 */
+  readonly entityTemplates?: readonly {
+    readonly templateId: string
+    readonly kind: string
+    readonly name?: string
+    readonly access?: { readonly open: boolean; readonly transparent: boolean }
+  }[]
   readonly characters: readonly CharacterSpec[]
   readonly scenes: readonly SceneSpec[]
   readonly goals: readonly GoalSpec[]

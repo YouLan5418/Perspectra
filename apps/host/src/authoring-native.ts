@@ -9,6 +9,8 @@ export const nativeDefinitions = {
     event: '写入世界事件',
     'status-result': '提交状态模块结果',
     'activity-result': '提交活动模块结果',
+    component: '变更对象或地点组件',
+    object: '变更实体或容器状态',
   } satisfies Record<GameplayEffect['kind'], string>,
   panel: {
     'property-table': '属性表',
