@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { sqliteFilePath } from '@perspectra/core/store'
+import { PACK_UPGRADED_EVENT, sqliteFilePath } from '@perspectra/core/store'
 import { pathToFileURL } from 'node:url'
 import { dirname, extname, join, relative, resolve, isAbsolute, sep } from 'node:path'
 import {
@@ -91,16 +91,31 @@ function withSnapshot<T>(path: string, read: (db: DatabaseSync) => T): T {
 function head(db: DatabaseSync) {
   const rows = db
     .prepare(
-      'SELECT h.address_key,h.head_seq,h.event_hash,m.manifest_json,b.parent_address_key FROM heads h JOIN branches b USING(address_key) JOIN branch_activations a USING(address_key) JOIN world_manifests m USING(manifest_hash)',
+      'SELECT h.address_key,h.head_seq,h.event_hash,a.manifest_hash,m.manifest_json,b.parent_address_key FROM heads h JOIN branches b USING(address_key) JOIN branch_activations a USING(address_key) JOIN world_manifests m ON m.manifest_hash=a.manifest_hash',
     )
     .all()
   if (rows.length !== 1 || rows[0]!.parent_address_key !== null) throw new TypeError('存档没有唯一可核对的 Host 分支。')
   const r = rows[0]!
+  const key = String(r.address_key)
+  const seq = Number(r.head_seq)
+  let manifestJson = String(r.manifest_json)
+  const upgraded = db
+    .prepare('SELECT data_json FROM events WHERE address_key=? AND event_type=? AND seq<=? ORDER BY seq DESC LIMIT 1')
+    .get(key, PACK_UPGRADED_EVENT, seq) as { data_json: string } | undefined
+  if (upgraded) {
+    const data = JSON.parse(String(upgraded.data_json)) as { toManifestHash?: unknown }
+    if (typeof data.toManifestHash !== 'string') throw new TypeError('存档修订事件损坏。')
+    const active = db
+      .prepare('SELECT manifest_json FROM world_manifests WHERE manifest_hash=?')
+      .get(data.toManifestHash) as { manifest_json: string } | undefined
+    if (!active) throw new TypeError('存档缺少当前生效修订清单。')
+    manifestJson = String(active.manifest_json)
+  }
   return {
-    key: String(r.address_key),
-    seq: Number(r.head_seq),
+    key,
+    seq,
     hash: String(r.event_hash),
-    manifest: JSON.parse(String(r.manifest_json)) as CompiledWorldManifest,
+    manifest: JSON.parse(manifestJson) as CompiledWorldManifest,
   }
 }
 function nodeBoundary(t: ReturnType<typeof target>, id: string, db: DatabaseSync, h: ReturnType<typeof head>) {
@@ -132,8 +147,8 @@ function nodeBoundary(t: ReturnType<typeof target>, id: string, db: DatabaseSync
       const anchor = withSnapshot(join(saved.directory, 'story-nodes', id, 'world.sqlite'), head)
       const row = db.prepare('SELECT event_hash FROM events WHERE address_key=? AND seq=?').get(h.key, anchor.seq)
       if (
-        saved.node.packHash !== t.packHash ||
-        anchor.manifest.contentPack?.packHash !== t.packHash ||
+        anchor.manifest.contentPack?.packHash !== saved.node.packHash ||
+        anchor.manifest.contentPack?.packId !== h.manifest.contentPack?.packId ||
         anchor.key !== h.key ||
         anchor.seq !== saved.node.headSeq ||
         anchor.seq > h.seq ||
@@ -171,7 +186,7 @@ export function readStoryExcerpt(root: string, instanceId: string, options: Exce
       .prepare(
         `SELECT seq,transaction_id,event_type,CASE
         WHEN event_type='observation.upsert' AND json_extract(data_json,'$.value.observerId')=? THEN data_json
-        WHEN event_type IN ('action.resolved','activity.updated','status.updated','player-turn.recorded')
+        WHEN event_type IN ('action.resolved','activity.updated','status.updated','player-turn.recorded','location.upsert','entity.upsert','entity.created','entity.reparented','entity.access-changed','entity.removed','pack.upgraded')
           OR event_type GLOB 'scene.*' OR event_type GLOB 'visibility.*' OR event_type IN
           ('character.upsert','character.created','character.moved','character.lifecycle-changed') THEN data_json
         ELSE '{}' END AS data_json
