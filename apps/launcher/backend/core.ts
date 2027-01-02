@@ -40,7 +40,11 @@ import {
 } from '@perspectra/providers/chat'
 import { exportStoryTree, importStoryTree } from '../../host/src/story-backup.ts'
 import { exportStoryExcerpt } from '../../host/src/story-excerpt-export.ts'
-import { exportStoryNode, importStoryNode } from '../../host/src/story-share.ts'
+import { exportStoryNode, importStoryNode, readSnapshotRevision } from '../../host/src/story-share.ts'
+import { assembleRoleplay } from '../../host/src/official-bundle.ts'
+import { inspectPackUpgrade, upgradeWorldSave, type PackUpgradeOptions } from '../../host/src/runtime/pack-upgrade.ts'
+import { RevisionStore } from '../../host/src/runtime/revision-store.ts'
+import { currentWorldDirectory } from '../../host/src/tail-storage.ts'
 import { reachableSaves } from '../src/domain.ts'
 import { readStoryNodes, restoreStoryNode, storyId } from '../../host/src/story-nodes.ts'
 import {
@@ -75,7 +79,7 @@ import { dirname, join, resolve } from 'node:path'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { manifest as packManifest } from '../../host/src/pack-source.ts'
 import { readPackConfiguration, savePackConfiguration } from '../../host/src/pack-config.ts'
-import { preflightSave } from '../../host/src/save-preflight.ts'
+import { pendingSaveInitialization, preflightSave } from '../../host/src/save-preflight.ts'
 import { inspectPackWeb } from '../../host/src/runtime/pack-frontend.ts'
 import {
   checkPluginRequirements,
@@ -92,6 +96,12 @@ interface Pack {
   hash: string
   managedImport?: ManagedImport
 }
+interface IndexDirectoryOptions {
+  previous?: Pack
+  expectedId?: string
+  expectedHash?: string
+  managedImport?: ManagedImport
+}
 function checkEditorPack(pack: Pack) {
   let source: ReturnType<typeof packManifest>
   try {
@@ -105,6 +115,7 @@ function checkEditorPack(pack: Pack) {
 interface Storyline {
   id: string
   name: string
+  packHash?: string
   parentStorylineId: string | null
   parentNodeId: string | null
 }
@@ -316,6 +327,7 @@ async function terminate(child: ChildProcess): Promise<void> {
 
 /** Local launcher metadata and child ownership only; world state stays in the existing runtime. */
 export class LauncherCore {
+  readonly #revisionStore: RevisionStore
   #index: Index = { packs: [], instances: [], connections: [], preferences: { largeText: false } }
   #child: ChildProcess | undefined
   #active: { instanceId: string; url: string; frontendMode: 'sandbox' | 'trusted' } | undefined
@@ -386,13 +398,16 @@ export class LauncherCore {
   #authorizations(): FrontendAuthorizations {
     return new FrontendAuthorizations(this.root)
   }
-  async #inspect(instance: Instance) {
+  async #inspect(instance: Instance, launchPackPath?: string) {
     const pack = this.#index.packs.find(p => p.id === instance.packageId)!
-    const web = await inspectPackWeb(pack.path)
+    const path = launchPackPath ?? this.#launchPath(instance, pack)
+    const source = packManifest(path)
+    if (source.packId !== instance.packageId) throw new PackIdentityError()
+    const web = await inspectPackWeb(path)
     const identity: FrontendIdentity = {
       instanceId: instance.id,
       packageId: pack.id,
-      packageVersion: pack.version,
+      packageVersion: source.packVersion,
       digest: web?.digest ?? '',
     }
     const mode = web && (await this.#authorizations().valid(identity)) ? 'trusted' : 'sandbox'
@@ -456,6 +471,7 @@ export class LauncherCore {
     readonly root: string,
   ) {
     this.#presets = new ModelPresets(root)
+    this.#revisionStore = new RevisionStore(join(root, 'revisions'))
   }
   // 只保留磁盘上的扩展字段，独立于运行数据，避免进入快照、插件参数或模型请求。
   #extensions = new Map<string, Record<string, unknown>>()
@@ -525,9 +541,16 @@ export class LauncherCore {
             : (Array.isArray(i.storylines) ? i.storylines : []).map(value => {
                 const line = object(value),
                   lineId = line.id === 'main' ? 'main' : storyId(line.id)
-                retain('line:' + id + ':' + lineId, line, ['id', 'name', 'parentStorylineId', 'parentNodeId'])
+                retain('line:' + id + ':' + lineId, line, [
+                  'id',
+                  'name',
+                  'packHash',
+                  'parentStorylineId',
+                  'parentNodeId',
+                ])
                 return {
                   id: lineId,
+                  ...(line.packHash === undefined ? {} : { packHash: text(line.packHash, '故事线包 Hash') }),
                   name: text(line.name, '故事线名称', 80),
                   parentStorylineId:
                     line.parentStorylineId === null
@@ -677,8 +700,12 @@ export class LauncherCore {
       }
     }
   }
-  #validMapping(instance: Instance, choice: ReturnType<typeof presetChoice>) {
-    const ids = new Set((this.#characters[instance.packageId] ?? []).map(c => c.id))
+  #validMapping(
+    instance: Instance,
+    choice: ReturnType<typeof presetChoice>,
+    characters = this.#characters[instance.packageId] ?? [],
+  ) {
+    const ids = new Set(characters.map(c => c.id))
     if ([...Object.keys(choice.characters ?? {}), ...Object.keys(choice.memberships ?? {})].some(id => !ids.has(id)))
       throw new Error('预设引用了此包之外或不可调用的角色。')
   }
@@ -769,6 +796,74 @@ export class LauncherCore {
     if (!instance.storylines.some(l => l.id === lineId)) throw new Error('故事线不存在。')
     const root = join(this.root, 'instances', instance.id)
     return lineId === 'main' ? root : join(root, 'storylines', storyId(lineId))
+  }
+  #storylinePackHash(instance: Instance, lineId = instance.currentStorylineId): string {
+    return instance.storylines.find(line => line.id === lineId)?.packHash ?? instance.packHash
+  }
+  #resolvePackPathForHash(pack: Pack, targetHash: string): string | undefined {
+    if (pack.hash === targetHash) return pack.path
+    const path = this.#revisionStore.resolvePackDirectory(targetHash)
+    if (path && packManifest(path).packId !== pack.id) throw new PackIdentityError()
+    return path
+  }
+  #resolveRevisionPack(pack: Pack) {
+    return (hash: string) => this.#resolvePackPathForHash(pack, hash)
+  }
+  #launchPath(instance: Instance, pack: Pack) {
+    const hash = this.#storylinePackHash(instance)
+    if (hash === pack.hash) return pack.path
+    const directory = currentWorldDirectory(this.#storyDirectory(instance))
+    if (!existsSync(join(directory, 'world.sqlite')) || pendingSaveInitialization(directory, pack.id) === 'new')
+      return pack.path
+    return this.#resolvePackPathForHash(pack, hash) ?? pack.path
+  }
+  async #bindRevision(instance: Instance, pack: Pack) {
+    const lineId = instance.currentStorylineId
+    await this.#save(current => ({
+      ...current,
+      packs: current.packs.map(p => (p.id === pack.id ? pack : p)),
+      instances: current.instances.map(i => {
+        if (i.id !== instance.id) return i
+        const latest = lineId === 'main' || this.#storylinePackHash(i, lineId) === i.packHash
+        return {
+          ...i,
+          ...(latest && { packHash: pack.hash, packageVersion: pack.version }),
+          // Pin siblings from legacy indexes before changing their inherited default.
+          storylines: i.storylines.map(line => ({
+            ...line,
+            packHash: line.id === lineId ? pack.hash : (line.packHash ?? i.packHash),
+          })),
+        }
+      }),
+    }))
+    delete this.#frontends[instance.id]
+  }
+  async #upgradeOptions(pack: Pack, directory: string): Promise<PackUpgradeOptions> {
+    return {
+      packPath: pack.path,
+      dataDirectory: directory,
+      logicalDirectory: directory,
+      composition:
+        (await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins)) ?? assembleRoleplay(),
+    }
+  }
+  async #applyUpgrade(
+    instance: Instance,
+    previous: Pack,
+    options: PackUpgradeOptions,
+    plan: { fromPackHash: string; toPackHash: string },
+  ) {
+    const { pack, describe } = await this.#prepareDirectory(previous.path, { previous, expectedHash: plan.toPackHash })
+    const previousPackPath = this.#resolvePackPathForHash(pack, plan.fromPackHash)
+    const result = await upgradeWorldSave({
+      ...options,
+      revisionStore: this.#revisionStore,
+      ...(previousPackPath && { previousPackPath }),
+    })
+    if (result.toPackHash !== pack.hash) throw new Error('世界包在升级期间已改变，请重新载入。')
+    await this.#bindRevision(instance, pack)
+    await describe()
+    return pack
   }
   // The host publishes immutable nodes by directory rename. An idle poll needs
   // just the names. Details and regular snapshots also check in-place edits.
@@ -971,7 +1066,7 @@ export class LauncherCore {
       await this.initialize()
       return this.snapshot()
     }
-    if (request.operation !== 'start') return this.#dispatch(request)
+    if (request.operation !== 'start' && request.operation !== 'instance-upgrade') return this.#dispatch(request)
     if (this.#startingGame) throw new Error('游戏正在启动。')
     this.#editorLaunch = undefined
     this.#startingGame = true
@@ -1004,10 +1099,7 @@ export class LauncherCore {
     }
     return this.snapshot()
   }
-  async #indexDirectory(
-    path: string,
-    options: { previous?: Pack; expectedId?: string; expectedHash?: string; managedImport?: ManagedImport } = {},
-  ): Promise<Pack> {
+  async #prepareDirectory(path: string, options: IndexDirectoryOptions) {
     const { previous, expectedHash } = options
     const compiled = (await compileWorldPackSource(path, [])) as CompiledWorldPackV5
     const expectedId = previous?.id ?? options.expectedId
@@ -1028,16 +1120,29 @@ export class LauncherCore {
       path,
       hash: compiled.packHash,
     }
+    await this.#revisionStore.storePack(path, {
+      packId: compiled.packId,
+      packVersion: compiled.packVersion,
+      packHash: compiled.packHash,
+    })
+    const describe = async () => {
+      this.#recommended[pack.id] = recommended
+      this.#characters[pack.id] = characters
+      this.#setBundled(pack.id, bundled)
+      await this.#describe(pack, compiled)
+    }
+    return { pack, describe }
+  }
+  async #indexDirectory(path: string, options: IndexDirectoryOptions = {}): Promise<Pack> {
+    const { previous } = options
+    const { pack, describe } = await this.#prepareDirectory(path, options)
     // Directory changes never retarget an existing instance or silently change its package ID.
     if (!previous) {
       await this.#save(current => ({ ...current, packs: [...current.packs.filter(p => p.id !== pack.id), pack] }))
     } else if (pack.hash !== previous.hash || pack.title !== previous.title || pack.version !== previous.version) {
       await this.#save(current => ({ ...current, packs: current.packs.map(p => (p.id === pack.id ? pack : p)) }))
     }
-    this.#recommended[pack.id] = recommended
-    this.#characters[pack.id] = characters
-    this.#setBundled(pack.id, bundled)
-    await this.#describe(pack, compiled)
+    await describe()
     return pack
   }
   async #dispatch(request: ReturnType<typeof object>): Promise<unknown> {
@@ -1301,11 +1406,13 @@ export class LauncherCore {
             name: instance.name,
             packHash: instance.packHash,
             currentStorylineId: instance.currentStorylineId,
-            storylines: instance.storylines,
+            // The backup format stores revision identities on nodes, never on the line descriptors.
+            storylines: instance.storylines.map(({ packHash: _hash, ...line }) => line),
           },
           text(request.path, '备份路径'),
           pack.path,
           await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
+          { resolveRevisionPack: this.#resolveRevisionPack(pack) },
         )
         return this.snapshot()
       }
@@ -1320,6 +1427,7 @@ export class LauncherCore {
           pack.path,
           pack.hash,
           await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
+          { resolveRevisionPack: this.#resolveRevisionPack(pack) },
         )
         const instance: Instance = {
           ...imported.tree,
@@ -1330,6 +1438,12 @@ export class LauncherCore {
           lastPlayedAt: null,
         }
         try {
+          for (const line of instance.storylines) {
+            // A fork without its own save restores the parent node, possibly from an older revision.
+            line.packHash = readSnapshotRevision(this.#storyDirectory(instance, line.id)).activePackHash
+          }
+          if (instance.packHash !== pack.hash)
+            instance.packageVersion = this.#revisionStore.readMetadata(instance.packHash)!.packVersion
           const models = this.#newModels(undefined, pack.id)
           if (models) instance.models = models
           await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
@@ -1363,6 +1477,7 @@ export class LauncherCore {
           text(request.path, '导出路径'),
           pack.path,
           await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
+          { resolveRevisionPack: this.#resolveRevisionPack(pack) },
         )
         return this.snapshot()
       }
@@ -1377,16 +1492,26 @@ export class LauncherCore {
           pack.path,
           pack.hash,
           await storyValidationComposition(pack.path, this.#index.preferences.hostPlugins),
+          { resolveRevisionPack: this.#resolveRevisionPack(pack) },
         )
         const instance: Instance = {
           id: imported.id,
           packageId: pack.id,
-          packageVersion: pack.version,
-          packHash: pack.hash,
+          packageVersion:
+            imported.node.packHash === pack.hash
+              ? pack.version
+              : this.#revisionStore.readMetadata(imported.node.packHash)!.packVersion,
+          packHash: imported.node.packHash,
           name,
           currentStorylineId: 'main',
           storylines: [
-            { id: 'main', name: '导入 · ' + imported.node.title, parentStorylineId: null, parentNodeId: null },
+            {
+              id: 'main',
+              name: '导入 · ' + imported.node.title,
+              packHash: imported.node.packHash,
+              parentStorylineId: null,
+              parentNodeId: null,
+            },
           ],
           lastPlayedAt: null,
         }
@@ -1405,6 +1530,7 @@ export class LauncherCore {
             i.id === instance.id ? { ...i, currentStorylineId: String(request.storylineId) } : i,
           ),
         }))
+        delete this.#frontends[instance.id]
         return this.snapshot()
       }
       case 'story-fork': {
@@ -1415,24 +1541,30 @@ export class LauncherCore {
         const owner = this.#storyHistory(instance).resolveNode(nodeId)
         const pack = this.#index.packs.find(p => p.id === instance.packageId)!
         const source = this.#storyDirectory(instance, owner.id)
-        await this.checkPackPlugins(pack.path)
-        const preflight = await preflightSave(pack.path, source)
-        if ((preflight.activationPackHash ?? preflight.packHash) !== instance.packHash)
+        const node = readStoryNodes(source).find(n => n.id === nodeId)
+        if (!node) throw new Error('故事节点不存在。')
+        const nodePackPath = this.#resolvePackPathForHash(pack, node.packHash)
+        if (!nodePackPath) throw new Error('缺少该故事节点所需的世界包修订，无法恢复分叉。')
+        await this.checkPackPlugins(nodePackPath)
+        const preflight = await preflightSave(nodePackPath, join(source, 'story-nodes', nodeId))
+        if (preflight.kind !== 'resume' || (preflight.activationPackHash ?? preflight.packHash) !== node.packHash)
           throw new Error('游戏包内容已变化。')
         const line: Storyline = {
           id: randomUUID(),
           name,
+          packHash: node.packHash,
           parentStorylineId: instance.currentStorylineId,
           parentNodeId: nodeId,
         }
         const next = { ...instance, currentStorylineId: line.id, storylines: [...instance.storylines, line] }
-        restoreStoryNode(source, nodeId, this.#storyDirectory(next), instance.packHash)
+        restoreStoryNode(source, nodeId, this.#storyDirectory(next), node.packHash, { allowRevisionRestore: true })
         await this.#save(current => ({
           ...current,
           instances: current.instances.map(i =>
             i.id === instance.id ? { ...i, currentStorylineId: line.id, storylines: [...i.storylines, line] } : i,
           ),
         }))
+        delete this.#frontends[instance.id]
         return this.snapshot()
       }
       case 'create': {
@@ -1442,7 +1574,9 @@ export class LauncherCore {
         const pack = await this.#indexDirectory(previous.path, { previous })
         const instance: Instance = {
           currentStorylineId: 'main',
-          storylines: [{ id: 'main', name: '主时间线', parentStorylineId: null, parentNodeId: null }],
+          storylines: [
+            { id: 'main', name: '主时间线', packHash: pack.hash, parentStorylineId: null, parentNodeId: null },
+          ],
           id: randomUUID(),
           packageId: pack.id,
           packageVersion: pack.version,
@@ -1453,6 +1587,30 @@ export class LauncherCore {
         const models = this.#newModels(request.models, pack.id)
         if (models) instance.models = models
         await this.#save(current => ({ ...current, instances: [...current.instances, instance] }))
+        return this.snapshot()
+      }
+      case 'instance-upgrade': {
+        this.#idle()
+        const instance = this.#instance(request.instanceId)
+        const pack = this.#index.packs.find(p => p.id === instance.packageId)!
+        const directory = this.#storyDirectory(instance)
+        if (!existsSync(join(currentWorldDirectory(directory), 'world.sqlite'))) throw new Error('未找到可升级的存档。')
+        const options = await this.#upgradeOptions(pack, directory)
+        // Inspect first: preflight rejects incompatible revisions, while dry runs must return their issues.
+        const report = await inspectPackUpgrade(options)
+        if (report.pack.packId !== pack.id) throw new PackIdentityError()
+        const { compatible, plan, issues } = report
+        const { kind, fromPackHash, toPackHash, revisionId } = plan
+        if (compatible) {
+          const preflight = await preflightSave(pack.path, directory, { allowUpgrade: true })
+          if (preflight.activePackHash !== fromPackHash || preflight.packHash !== toPackHash)
+            throw new Error('预检期间世界包或存档已改变，请重新检查。')
+        }
+        if (request.dryRun === true) return { compatible, kind, fromPackHash, toPackHash, revisionId, issues }
+        if (!compatible) throw new Error('世界包升级不兼容，' + issues[0]!.path + ' ' + issues[0]!.message)
+        if (kind === 'unchanged') return this.snapshot()
+        await this.checkPackPlugins(pack.path)
+        await this.#applyUpgrade(instance, pack, options, plan)
         return this.snapshot()
       }
       case 'instance-remove': {
@@ -1556,8 +1714,13 @@ export class LauncherCore {
           Object.entries(pluginSecretValues(request.pluginSecrets ?? {})).filter(([id]) => enabledPlugins.has(id)),
         )
         let instance = this.#instance(request.instanceId)
+        let pack = this.#index.packs.find(p => p.id === instance.packageId)!
+        const directory = this.#storyDirectory(instance)
+        const allowUpgrade = request.allowUpgrade === true
+        const launchPackPath = allowUpgrade ? pack.path : this.#launchPath(instance, pack)
+        const historical = launchPackPath !== pack.path
         const packError = this.#details[instance.packageId]?.error
-        if (packError) throw new Error(packError)
+        if (packError && !historical) throw new Error(packError)
         if (!instance.models) throw new Error('请先在模型配置中选择模型。')
         const { embeddings, memoryNone } = this.#index.preferences
         const modelEnv = modelEnvironment(
@@ -1566,30 +1729,32 @@ export class LauncherCore {
           apiKeys(request.apiKeys),
           embeddings && memoryNone ? { ...embeddings, memory: 'e5' } : embeddings,
         )
+        const characters = historical
+          ? packCharacters(await compileWorldPackSource(launchPackPath, []))
+          : (this.#characters[instance.packageId] ?? [])
         // A stored choice the model's declaration no longer allows is caught here, not when the Launcher opens.
         instanceModels(
           instance.models,
           this.#index.connections,
-          (this.#characters[instance.packageId] ?? []).map(c => c.id),
+          characters.map(c => c.id),
         )
-        let pack = this.#index.packs.find(p => p.id === instance.packageId)!
-        const directory = this.#storyDirectory(instance)
-        const preflight = await preflightSave(pack.path, directory)
-        if (preflight.packHash !== pack.hash)
+        const preflight = await preflightSave(launchPackPath, directory, { allowUpgrade })
+        if (!historical && !preflight.upgrade && preflight.packHash !== pack.hash)
           pack = await this.#indexDirectory(pack.path, { previous: pack, expectedHash: preflight.packHash })
-        if ((preflight.activationPackHash ?? preflight.packHash) !== instance.packHash) {
-          // An instance that has never been played has no world yet, so it simply takes the pack as it is now.
-          if (preflight.kind === 'resume')
-            throw new Error('这个实例创建于世界包修改之前，已有进度不能在改过的包上继续；请新建实例，或恢复原包。')
-          instance = { ...instance, packHash: preflight.packHash, packageVersion: pack.version }
-          await this.#save(current => ({
-            ...current,
-            instances: current.instances.map(i =>
-              i.id === instance.id ? { ...i, packHash: instance.packHash, packageVersion: instance.packageVersion } : i,
-            ),
-          }))
+        this.#optionalPluginNote = await this.checkPackPlugins(launchPackPath, { startingGame: true })
+        if (preflight.upgrade) {
+          pack = await this.#applyUpgrade(
+            instance,
+            pack,
+            await this.#upgradeOptions(pack, directory),
+            preflight.upgrade,
+          )
+          instance = this.#instance(instance.id)
+        } else if ((preflight.activationPackHash ?? preflight.packHash) !== this.#storylinePackHash(instance)) {
+          if (preflight.kind === 'resume') throw new Error('已有进度与所选世界包修订不一致，请升级存档或恢复原包。')
+          await this.#bindRevision(instance, pack)
+          instance = this.#instance(instance.id)
         }
-        this.#optionalPluginNote = await this.checkPackPlugins(pack.path, { startingGame: true })
         try {
           await mkdir(directory, { recursive: true })
         } catch (error) {
@@ -1601,11 +1766,10 @@ export class LauncherCore {
           }
           throw error
         }
-        const frontend = await this.#inspect(instance)
-        const recommended = await packPreset(pack.path)
-        this.#recommended[pack.id] = recommended
+        const frontend = await this.#inspect(instance, launchPackPath)
+        if (!historical) this.#recommended[pack.id] = await packPreset(launchPackPath)
         const choice = this.#presets.instances[instance.id]
-        if (choice) this.#validMapping(instance, choice)
+        if (choice) this.#validMapping(instance, choice, historical ? characters : this.#characters[pack.id])
         const child = spawn(
           process.execPath,
           [
@@ -1615,7 +1779,7 @@ export class LauncherCore {
               ? [join(process.env.PERSPECTRA_RUNTIME_ROOT, 'playtest.mjs')]
               : ['--import', 'tsx', join(this.repository, 'apps/host/src/runtime/web-entry.ts')]),
             '--pack',
-            pack.path,
+            launchPackPath,
             '--data-dir',
             directory,
             this.#index.preferences.memoryNone ? '--memory-none' : '--memory-core',
@@ -1639,6 +1803,8 @@ export class LauncherCore {
               PERSPECTRA_MODEL_PROTOCOL: undefined,
               PERSPECTRA_THINKING_LEVEL: undefined,
               ...modelEnv,
+              PERSPECTRA_REVISION_STORE: join(this.root, 'revisions'),
+              PERSPECTRA_ALLOW_PACK_UPGRADE: allowUpgrade ? '1' : '',
               PERSPECTRA_STORY_PARENT_NODE:
                 instance.storylines.find(l => l.id === instance.currentStorylineId)?.parentNodeId ?? '',
               PERSPECTRA_STORY_NAME: instance.storylines.find(l => l.id === instance.currentStorylineId)!.name,

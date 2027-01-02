@@ -5,6 +5,7 @@ import { HostPluginLoadError, loadHostPlugins, type HostPlugins } from '../host-
 import { CORE_MEMORY_ID, hasCoreAssets } from '@perspectra/memory-core/paths'
 import type { ShadowOptions } from '@perspectra/jev-audit'
 import type { DecisionInstance, SeamProvider } from '@perspectra/sdk'
+import { brandId } from '@perspectra/sdk/contracts'
 import { hostPluginSettings, pluginSecretValues } from '../host-plugin-settings.ts'
 import { checkPluginRequirements, PluginRequirementError, requirementMessage } from '../plugin-requirements.ts'
 import { readingPreferences, audioPreferences } from '../play-settings.ts'
@@ -201,7 +202,12 @@ async function main(): Promise<void> {
       '这个世界包需要的插件有问题：' + requirementMessage(pluginProblems.filter(problem => !problem.optional)),
     )
   if (pluginProblems.length) console.error('世界包的可选插件没有生效：' + requirementMessage(pluginProblems))
+  const revisionStoreDirectory = process.env.PERSPECTRA_REVISION_STORE?.trim()
+  const worldId = process.env.PERSPECTRA_WORLD_ID?.trim()
   const runtime = await WorldHostRuntime.create({
+    ...(revisionStoreDirectory && { revisionStoreDirectory }),
+    ...(process.env.PERSPECTRA_ALLOW_PACK_UPGRADE === '1' && { allowPackUpgrade: true }),
+    ...(worldId && { worldId: brandId(worldId, 'WorldId') }),
     capabilities: hostPlugins.capabilities,
     playerFeed: hostPlugins.playerFeed,
     plugins: shadowDecision
