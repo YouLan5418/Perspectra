@@ -21,7 +21,7 @@ it('checks every shipped declaration against the source inventories and reports 
     missing: [],
     issues: [],
   })
-  expect(book.coverage.counts).toMatchObject({ nativeEffect: 5, control: 2, panel: 2, cognition: 7, lifecycle: 3 })
+  expect(book.coverage.counts).toMatchObject({ nativeEffect: 7, control: 2, panel: 2, cognition: 7, lifecycle: 3 })
   expect(book.entries).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -29,6 +29,8 @@ it('checks every shipped declaration against the source inventories and reports 
         source: expect.objectContaining({ id: 'official-cards' }),
       }),
       expect.objectContaining({ id: 'renderer/official-rpg.battle' }),
+      expect.objectContaining({ id: 'nativeEffect/component' }),
+      expect.objectContaining({ id: 'nativeEffect/object' }),
       expect.objectContaining({ id: 'context/official-context-memory' }),
     ]),
   )

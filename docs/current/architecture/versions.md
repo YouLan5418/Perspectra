@@ -39,7 +39,7 @@ SQLite 版本表由[公开示例与版本回归](../../../tests/host/public-worl
 
 | 数据库 | 当前 user_version | 迁移定义 |
 | --- | --- | --- |
-| world.sqlite | 22 | [world-schema.ts](../../../packages/core/src/store/world-schema.ts)；v20 删除已退役的 Reaction Cycle 表，v21 记录玩家输入故障，v22 增加外部动作账本 |
+| world.sqlite | 23 | [world-schema.ts](../../../packages/core/src/store/world-schema.ts)，v20 删除已退役的 Reaction Cycle 表，v21 记录玩家输入故障，v22 增加外部动作账本，v23 增加外部动作的冲突资源字段 `conflict_resources_json` |
 | memory.sqlite | 10 | [memory-schema.ts](../../../packages/core/src/memory/memory-schema.ts)，v9 增加记忆授权来源，v10 用 `captured_event_hash` 绑定捕获时的世界事件前缀。旧来源重新绑定前不参与读取 |
 | context.sqlite | 7 | [context-database.ts](../../../packages/core/src/agents/context-database.ts) |
 | session.sqlite | 2 | [session-delivery.ts](../../../packages/core/src/store/session-delivery.ts) |

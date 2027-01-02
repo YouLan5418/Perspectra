@@ -219,7 +219,7 @@ export function createCharacterRecallQueries(
   if (world) {
     const { entities, entityTemplates } = world.manifest
     const containers = entities.some(row => row.access) || entityTemplates?.some(row => row.access)
-    const components = world.gameplay?.some(row => row.components?.length) || world.readKnownComponents
+    const components = world.gameplay?.some(row => row.components?.length)
     if (containers || components) {
       const inspect = createCharacterWorldQueries(store, address, world)
       if (containers) result.set('inspect_container', inspect.get('inspect_container')!)

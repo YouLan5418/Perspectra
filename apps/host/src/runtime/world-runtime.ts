@@ -1818,10 +1818,18 @@ export class WorldHostCore implements HostRuntime {
       round.cycle.control.observe('failed')
       throw error
     } finally {
+      // Keep the first failure by identity, even if both cleanup steps hit the same broken store.
+      const cleanupFailed = (step: string, error: unknown) => {
+        if (!failed) {
+          failed = true
+          throw error
+        }
+        console.error(`[世界实例] 回合失败后，${step}时再次出错。`)
+      }
       try {
-        await (failed ? this.#refresh().catch(() => {}) : this.#refresh())
+        await this.#refresh().catch(error => cleanupFailed('刷新视图', error))
       } finally {
-        await this.#endWork(round, compositePending)
+        await this.#endWork(round, compositePending).catch(error => cleanupFailed('结束回合', error))
       }
     }
     return this.state()

@@ -158,9 +158,10 @@ export function quarantinedExternalCapabilities(db: DatabaseSync, key: string, n
 
 export function quarantinedExternalResources(db: DatabaseSync, key: string, now: number): Map<string, Set<string>> {
   const result = new Map<string, Set<string>>()
+  // 无统计信息时 SQLite 可能为按能力排序选择 external_action_circuit，遍历已结算的历史动作。
   const rows = db
     .prepare(
-      `SELECT capability, conflict_resources_json FROM external_action_intents
+      `SELECT capability, conflict_resources_json FROM external_action_intents INDEXED BY external_action_active
        WHERE address_key=? AND ${quarantinePredicate} ORDER BY capability`,
     )
     .all(key, now) as Pick<Row, 'capability' | 'conflict_resources_json'>[]

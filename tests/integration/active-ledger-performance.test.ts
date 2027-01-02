@@ -8,6 +8,7 @@ import { WorldStore } from '@perspectra/core/store'
 import { WorldOutbox } from '../../packages/core/src/store/outbox-worker.ts'
 import {
   quarantinedExternalCapabilities,
+  quarantinedExternalResources,
   readExternalActionSummary,
   reserveExternalAction,
 } from '../../packages/core/src/store/external-action-ledger.ts'
@@ -107,7 +108,7 @@ it('seeks active external intents for reservations, quarantine and operator summ
   const plan = plans(db)
   expect(add('new', 'busy')).toBe(true)
   expect(add('blocked', 'busy')).toBe(false)
-  expect(add('later', 'timed')).toBe(true)
+  expect(reserveExternalAction(db, key, { ...intent('later', 'timed'), conflictResources: ['hands'] }, 50)).toBe(true)
   db.exec("UPDATE external_action_intents SET dispatch='queued' WHERE action_id='later'")
   expect(add('pending', 'inline')).toBe(true)
   db.exec(
@@ -115,6 +116,14 @@ it('seeks active external intents for reservations, quarantine and operator summ
   )
   expect(quarantinedExternalCapabilities(db, key, 99)).toEqual(['busy', 'inline'])
   expect(quarantinedExternalCapabilities(db, key, 100)).toEqual(['busy', 'inline', 'timed'])
+  expect(quarantinedExternalResources(db, key, 99).has('timed')).toBe(false)
+  expect(quarantinedExternalResources(db, key, 100)).toEqual(
+    new Map([
+      ['busy', new Set(['*'])],
+      ['inline', new Set(['*'])],
+      ['timed', new Set(['hands'])],
+    ]),
+  )
   expect(reserveExternalAction(db, key, intent('timed-too', 'timed'), 100)).toBe(false)
   const summary = readExternalActionSummary(path, address)
   expect(summary.recent).toHaveLength(50)
@@ -124,8 +133,9 @@ it('seeks active external intents for reservations, quarantine and operator summ
     { capability: 'inline', reason: 'inline-pending' },
     { capability: 'timed', reason: 'deadline-expired' },
   ])
-  expect.soft(plan(/SELECT 1 FROM external_action_intents/, key, 'timed', 100)).toContain('external_action_active')
+  expect.soft(plan(/WHERE address_key=\? AND capability=\?/, key, 'timed', 100)).toContain('external_action_active')
   expect.soft(plan(/SELECT DISTINCT capability FROM/, key, 100)).toContain('external_action_active')
+  expect.soft(plan(/SELECT capability, conflict_resources_json FROM/, key, 100)).toContain('external_action_active')
   expect.soft(plan(/SELECT DISTINCT capability,/, key, 100)).toContain('external_action_active')
   expect.soft(plan(/ORDER BY rowid DESC LIMIT 50/, 100, key)).not.toContain('TEMP B-TREE')
 })

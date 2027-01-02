@@ -35,9 +35,15 @@ export async function bringSecondBoard(f: ReturnType<typeof openConflictingBoard
       roundId = brandId(owner, 'InteractionRoundId')
     const events: WorldEventDraft[] = [
       {
-        eventType: 'entity.upsert',
+        eventType: 'entity.reparented',
         eventVersion: 1,
-        data: { entityId: secondBoardId, kind: 'notice-board', locationId: 'location:room' },
+        data: {
+          entityId: secondBoardId,
+          fromParent: { kind: 'location', id: 'location:next' },
+          toParent: { kind: 'location', id: 'location:room' },
+          sourceModuleId: owner,
+          interactionId: owner,
+        },
       },
       { eventType: 'world.tick-advanced', eventVersion: 1, data: { tick: head.tick + 1, roundId } },
     ]

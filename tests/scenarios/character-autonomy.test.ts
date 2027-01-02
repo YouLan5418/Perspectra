@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { brandId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, playerRoundNumber, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentEntityState,
   currentLocation,
@@ -673,33 +673,35 @@ it('lets a round pass on wait: the round is recorded, every autonomous role gets
   expect(before.canWait).toBe(true)
   expect(projectPlayerView(before).actions.find(option => option.id === 'wait')?.action).toEqual(WAIT_ACTION)
   const state = await f.runtime.perform(WAIT_ACTION)
-  expect(state.error).toBe(false)
+  const expectTurn = (snapshot: typeof state, round: number, playerLines: number) => {
+    expect(snapshot.error).toBe(false)
+    const events = f.events()
+    const markers = events.filter(e => e.eventType === 'player-turn.recorded')
+    expect(markers.map(e => e.data)).toEqual([{ round: 1, pause: true }])
+    expect(
+      events.filter(e => e.eventType === 'status.updated' && object(object(e.data).source).kind === 'round'),
+    ).toEqual([])
+    expect(playerRoundNumber(events, events.at(-1)!.seq, false)).toEqual({ round, turnCommits: 0 })
+    expect(
+      events.filter(e => e.eventType === 'character.speak' && object(e.data).characterId === 'character:player'),
+    ).toHaveLength(playerLines)
+    expect(snapshot.transcript.filter(line => line.pause)).toEqual([
+      expect.objectContaining({ seq: markers[0]!.seq, text: '', player: true, pause: true }),
+    ])
+  }
+  expectTurn(state, 1, 0)
   const calls = autonomous(f.requests)
   expect(calls).toHaveLength(1)
   expect(context(calls[0]!).stimulus).toEqual([])
-  const rounds = f
-    .events()
-    .filter(e => e.eventType === 'status.updated' && object(object(e.data).source).kind === 'round')
-  expect(rounds.map(e => object(e.data).source)).toEqual([{ kind: 'round', round: 1, pause: true }])
-  // No line from the player, only a marked empty entry a frontend may show or skip.
-  expect(
-    f.events().some(e => e.eventType === 'character.speak' && object(e.data).characterId === 'character:player'),
-  ).toBe(false)
-  const pause = state.transcript.filter(line => line.pause)
-  expect(pause).toEqual([expect.objectContaining({ seq: rounds[0]!.seq, text: '', player: true, pause: true })])
   expect(projectPlayerView(state).history.find(line => line.pause)).toMatchObject({ pause: true, text: '' })
   // The next spoken round counts after the wait, and regenerating the wait replays it as a wait.
   f.requests.length = 0
-  await f.runtime.regenerate(state.tailRound!.id!, randomUUID())
+  const replay = await f.runtime.regenerate(state.tailRound!.id!, randomUUID())
+  expectTurn(replay, 1, 0)
+  expect(replay.tailRound?.candidateIds).toHaveLength(2)
   expect(autonomous(f.requests)).toHaveLength(1)
   const next = await f.runtime.submit('随便聊聊')
-  expect(next.error).toBe(false)
-  expect(
-    f
-      .events()
-      .filter(e => e.eventType === 'status.updated' && object(object(e.data).source).kind === 'round')
-      .map(e => object(object(e.data).source).round),
-  ).toEqual([1])
+  expectTurn(next, 2, 1)
 }, 60_000)
 
 it('gives the declared expressions to that character alone and carries its pick to the transcript', async () => {

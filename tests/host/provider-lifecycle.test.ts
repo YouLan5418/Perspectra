@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { WorldApplication } from '@perspectra/core'
 import { brandId } from '@perspectra/sdk/contracts'
 import type {
   CharacterLoopActivation,
@@ -650,6 +651,25 @@ it('preserves scheduler read errors and expires all retained reads at the end of
   expect(() => saved.world.head()).toThrow('WorldInstanceScope is closed')
 })
 
+it('propagates a final refresh failure after a successful scheduler run and releases the host', async () => {
+  const failure = new Error('final refresh failed')
+  let inject = true
+  const { runtime } = await start(root(), {
+    plugins: {
+      scheduler: scheduler(async () => {
+        if (inject) {
+          inject = false
+          vi.spyOn(WorldApplication.prototype, 'playerAffordancesForPrincipal').mockRejectedValueOnce(failure)
+        }
+        return QUIET
+      }),
+    },
+  })
+  await expect(runtime.submit(MOVE_FRONT)).rejects.toBe(failure)
+  expect((await runtime.state()).busy).toBe(false)
+  await expect(runtime.submit('继续。')).resolves.toMatchObject({ error: false })
+})
+
 it('propagates host core and SQLite callback errors by identity through a scheduler plugin', async () => {
   const path = root()
   let phase = 0
@@ -690,10 +710,13 @@ it('propagates host core and SQLite callback errors by identity through a schedu
   )
   expect(coreFailure).toBe(callbackErrors[0])
 
+  const diagnostics = vi.spyOn(console, 'error').mockImplementation(() => {})
   const storageFailure = await world.runtime.submit('触发存储故障。').then(
     () => undefined,
     (error: unknown) => error,
   )
   expect(storageFailure).toBe(callbackErrors[1])
   expect(storageFailure).toMatchObject({ code: 'ERR_SQLITE_ERROR' })
+  expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining('结束回合'))
+  expect(diagnostics.mock.calls.flat().join(' ')).not.toContain('no such table')
 })
