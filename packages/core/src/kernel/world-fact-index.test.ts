@@ -14,6 +14,7 @@ import {
   objectFact,
   objectPerception,
   worldFactIndex,
+  worldFactOverlay,
   type ObjectFact,
 } from './world-fact-index.ts'
 
@@ -257,4 +258,59 @@ it('三条批量路径各只读取一次普通数组历史，后续变化沿用�
   expect(reads).toBe(initial.length * 2)
   assertPhysicalEffects({ ...input, drafts })
   expect(reads).toBe(initial.length * 3)
+})
+
+it('创世容器与旧式外观事件共用父指针，不能改模板、开箱或偷移', () => {
+  const parent = { kind: 'character', id: actorId } as const
+  const box = { entityId: 'box', kind: 'wood', parent, templateId: 'crate', name: '木箱', access: open }
+  const events = [...initial, draft('entity.upsert', box)]
+  const overlay = worldFactOverlay(events)
+  overlay.step(draft('entity.upsert', { entityId: 'box', kind: 'painted', holderId: actorId, locationId: null }))
+  expect(overlay.object('box')).toMatchObject({ ...box, kind: 'painted', holderId: actorId, locationId: null })
+  expect(Object.isFrozen(overlay.object('box')?.access)).toBe(true)
+  for (const override of [
+    { templateId: 'other' },
+    { access: { ...open, open: false } },
+    { parent: { kind: 'character', id: peer } },
+  ]) {
+    const event = draft('entity.upsert', { ...box, ...override })
+    expect(() => overlay.step(event)).toThrow()
+    expect(() => worldFactIndex([...events, event]).assertValid()).toThrow()
+  }
+  expect(overlay.childrenOf(parent)).toEqual([overlay.object('box')])
+})
+
+it('候选与已提交分叉的子项索引及墓碑互不污染', () => {
+  const parent = { kind: 'location', id: room } as const
+  const box = { kind: 'entity', id: 'box' } as const
+  const create = draft('entity.created', { entityId: box.id, kind: 'wood', templateId: 'crate', parent, access: open })
+  const put = draft('entity.reparented', {
+    entityId,
+    characterId: actorId,
+    interactionId,
+    fromParent: parent,
+    toParent: box,
+  })
+  const remove = draft('entity.removed', { entityId: box.id, fromParent: parent })
+  const history = extendCommitted([], [...initial, create].map(stored))
+  const base = worldFactIndex(history)
+  const staged = worldFactOverlay(history)
+  const sibling = staged.fork()
+  sibling.step(remove)
+  staged.step(put)
+  expect(staged.childrenOf(box)).toEqual([staged.object(entityId)])
+  expect(staged.visibleChildrenOf(actorId, box.id, [])).toEqual([staged.object(entityId)])
+  expect(staged.visibleChildrenOf('missing', box.id, [])).toEqual([])
+  expect(staged.liveObjectCount()).toBe(2)
+  expect(sibling.object(box.id)).toBeUndefined()
+  expect(sibling.isTombstone(box.id)).toBe(true)
+  expect(sibling.liveObjectCount()).toBe(1)
+  expect(() => sibling.step(create)).toThrow('tombstone')
+  const deleted = worldFactIndex(extendCommitted(history, [stored(remove, history.length)]))
+  const loaded = worldFactIndex(extendCommitted(history, [stored(put, history.length)]))
+  expect(deleted.childrenOf(parent)).toEqual([base.object(entityId)])
+  expect(loaded.childrenOf(box)).toEqual(staged.childrenOf(box))
+  expect(base.childrenOf(parent)).toHaveLength(2)
+  expect(base.childrenOf(box)).toEqual([])
+  expect(base.isTombstone(box.id)).toBe(false)
 })

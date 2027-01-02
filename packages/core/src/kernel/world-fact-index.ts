@@ -2,6 +2,10 @@ import type { RulebookEvent, WorldJsonObject, WorldJsonValue } from '@perspectra
 import { foldEvents } from '../store/event-read-scope.ts'
 
 export const MAX_CONTAINER_DEPTH = 4
+export const MAX_CONTAINER_DIRECT_CHILDREN = 64
+export const MAX_LIVE_ENTITIES = 512
+export const MAX_CREATED_ENTITIES_PER_ACTION = 8
+export const MAX_CONTEXT_VISIBLE_ITEMS = 32
 
 export interface ObjectParent {
   readonly kind: 'location' | 'character' | 'entity'
@@ -19,6 +23,8 @@ export interface ObjectFact {
   readonly parent: ObjectParent
   readonly holderId: string | null
   readonly locationId: string | null
+  readonly templateId?: string
+  readonly name?: string
   readonly access?: ObjectAccess
 }
 
@@ -42,13 +48,21 @@ export function worldJsonObject(value: WorldJsonValue): Record<string, WorldJson
 }
 
 // 兼容字段只描述直接父节点，容器内的物品不继承外层角色的持有见证。
-export function objectFact(entityId: string, kind: string, parent: ObjectParent, access?: ObjectAccess): ObjectFact {
+export function objectFact(
+  entityId: string,
+  kind: string,
+  parent: ObjectParent,
+  access?: ObjectAccess,
+  metadata?: Pick<ObjectFact, 'templateId' | 'name'>,
+): ObjectFact {
   return Object.freeze({
     entityId,
     kind,
     parent: Object.freeze({ ...parent }),
     holderId: parent.kind === 'character' ? parent.id : null,
     locationId: parent.kind === 'location' ? parent.id : null,
+    ...(metadata?.name !== undefined && { name: metadata.name }),
+    ...(metadata?.templateId !== undefined && { templateId: metadata.templateId }),
     ...(access && { access: Object.freeze({ ...access }) }),
   })
 }
@@ -69,45 +83,107 @@ function actorAfter(previous: ActorFact | undefined, characterId: string, type: 
   return Object.freeze({ characterId, locationId, lifecycle })
 }
 
+function parentOf(value: WorldJsonValue | undefined): ObjectParent | undefined {
+  const row = value && worldJsonObject(value)
+  if (!row || typeof row.id !== 'string' || !row.id.trim()) return
+  const { kind, id } = row
+  if (kind === 'entity' || kind === 'character' || kind === 'location') return { kind, id }
+}
+
+function sameParent(a: ObjectParent, b: ObjectParent | undefined) {
+  return a.kind === b?.kind && a.id === b.id
+}
+
 function objectAfter(
   state: ObjectFact | undefined,
   entityId: string,
   type: string,
   data: WorldJsonObject,
-): ObjectFact | string {
-  if (type === 'entity.upsert') {
-    const held = typeof data.holderId === 'string'
-    if (typeof data.kind !== 'string' || (held ? data.locationId !== null : typeof data.locationId !== 'string'))
-      return `entity.upsert for ${entityId} is malformed`
+): ObjectFact | string | null {
+  const malformed = `${type} for ${entityId} is malformed`
+  const invalid = `${type} for ${entityId} violates the entity event prefix`
+  if (type === 'entity.upsert' || type === 'entity.created') {
+    if (type === 'entity.created' && state) return `entity already exists: ${entityId}`
+    let parent = parentOf(data.parent)
+    if (type === 'entity.upsert' && data.parent === undefined) {
+      if (typeof data.holderId === 'string' && data.locationId === null)
+        parent = { kind: 'character', id: data.holderId }
+      else if (data.holderId == null && typeof data.locationId === 'string')
+        parent = { kind: 'location', id: data.locationId }
+    }
+    if (!parent || typeof data.kind !== 'string') return malformed
+    if (state && !sameParent(state.parent, parent))
+      return `effect on ${entityId} contradicts committed custody: an upsert cannot move it`
+    const templateId = data.templateId === undefined ? state?.templateId : data.templateId
+    const name = data.name === undefined ? state?.name : data.name
+    if (
+      (type === 'entity.created' && !templateId) ||
+      (templateId !== undefined && typeof templateId !== 'string') ||
+      (name !== undefined && typeof name !== 'string')
+    )
+      return malformed
+    if (state && templateId !== state.templateId) return 'entity.upsert cannot change templateId'
+    let access = state?.access
+    if (data.access !== undefined) {
+      const row = worldJsonObject(data.access)
+      if (typeof row?.open !== 'boolean' || typeof row.transparent !== 'boolean') return malformed
+      if (state && (access?.open !== row.open || access.transparent !== row.transparent))
+        return 'entity.upsert cannot change access'
+      access = { open: row.open, transparent: row.transparent }
+    }
+    return objectFact(entityId, data.kind, parent, access, {
+      ...(templateId !== undefined && { templateId }),
+      ...(name !== undefined && { name }),
+    })
+  }
+  if (!state) return invalid
+  const move = (parent: ObjectParent) => objectFact(entityId, state.kind, parent, state.access, state)
+  if (type === 'entity.reparented' || type === 'entity.removed') {
+    if (!sameParent(state.parent, parentOf(data.fromParent))) return `${invalid}: fromParent mismatch`
+    if (type === 'entity.removed') return null
+    const parent = parentOf(data.toParent)
+    return parent && typeof data.characterId === 'string' && typeof data.interactionId === 'string'
+      ? move(parent)
+      : malformed
+  }
+  if (type === 'entity.access-changed') {
+    if (
+      !state.access ||
+      state.access.open !== data.fromOpen ||
+      typeof data.toOpen !== 'boolean' ||
+      data.toOpen === data.fromOpen
+    )
+      return `${invalid}: invalid container or fromOpen`
     return objectFact(
       entityId,
-      data.kind,
-      held ? { kind: 'character', id: data.holderId as string } : { kind: 'location', id: data.locationId as string },
+      state.kind,
+      state.parent,
+      { open: data.toOpen, transparent: state.access.transparent },
+      state,
     )
   }
   if (
     type === 'entity.transferred' &&
-    state &&
+    state.parent.kind !== 'entity' &&
     state.locationId === data.fromLocationId &&
     state.holderId === data.fromHolderId &&
     typeof data.characterId === 'string' &&
     typeof data.interactionId === 'string'
   ) {
     if (typeof data.toLocationId === 'string' && data.toHolderId === null)
-      return objectFact(entityId, state.kind, { kind: 'location', id: data.toLocationId })
+      return move({ kind: 'location', id: data.toLocationId })
     if (data.toLocationId === null && typeof data.toHolderId === 'string')
-      return objectFact(entityId, state.kind, { kind: 'character', id: data.toHolderId })
+      return move({ kind: 'character', id: data.toHolderId })
   }
   if (
     type === 'entity.taken' &&
-    state &&
     typeof data.characterId === 'string' &&
     typeof data.fromLocationId === 'string' &&
     state.holderId === null &&
     state.locationId === data.fromLocationId
   )
-    return objectFact(entityId, state.kind, { kind: 'character', id: data.characterId })
-  return `${type} for ${entityId} violates the entity event prefix`
+    return move({ kind: 'character', id: data.characterId })
+  return invalid
 }
 
 type Lookup = (entityId: string) => ObjectFact | undefined
@@ -181,40 +257,121 @@ export interface WorldFactIndex extends Readonly<ReturnType<typeof objectPercept
   readonly object: Lookup
   readonly objects: () => readonly ObjectFact[]
   readonly assertValid: () => void
+  readonly isTombstone: (entityId: string) => boolean
+  readonly liveObjectCount: () => number
+  readonly childrenOf: (parent: ObjectParent) => readonly ObjectFact[]
+  readonly visibleChildrenOf: (
+    actorId: string,
+    containerEntityId: string,
+    presentCharacterIds: readonly string[],
+    options?: { readonly witnessedHolderId?: string | null },
+  ) => readonly ObjectFact[]
 }
 
 interface Snapshot {
   actors: Map<string, ActorFact>
   objects: Map<string, ObjectFact | string>
+  children: Map<string, Set<string>>
+  tombstones: Set<string>
   firstError?: string
 }
 
-// 已提交前缀只在首次修改时复制对应的表。候选批次使用空表，按需回查只读基线。
-function step(state: Snapshot, event: RulebookEvent, previous?: Snapshot, base?: WorldFactIndex) {
+function parentKey(parent: ObjectParent) {
+  return parent.kind + ':' + parent.id
+}
+
+// 只复制本批首次触碰的父节点集合，兄弟分支和已提交的旧前缀始终只读。
+function editChildren(state: Snapshot, previous: Snapshot | undefined, parent: ObjectParent) {
+  const key = parentKey(parent)
+  if (state.children === previous?.children) state.children = new Map(state.children)
+  let ids = state.children.get(key)
+  if (!ids || ids === previous?.children.get(key)) {
+    ids = new Set(ids)
+    state.children.set(key, ids)
+  }
+  return ids
+}
+
+function placementError(state: Snapshot, next: ObjectFact) {
+  let parent = next.parent
+  if (parent.kind !== 'entity') return
+  if ((state.children.get(parentKey(parent))?.size ?? 0) >= MAX_CONTAINER_DIRECT_CHILDREN)
+    return 'container direct children limit exceeded'
+  let depth = 0
+  while (parent.kind === 'entity') {
+    if (parent.id === next.entityId) return 'container cycle'
+    const ancestor = state.objects.get(parent.id)
+    if (!ancestor || typeof ancestor === 'string' || !ancestor.access) return 'parent is not a live container'
+    if (++depth > MAX_CONTAINER_DEPTH) return 'container depth limit exceeded'
+    parent = ancestor.parent
+  }
+  // 深度计容器层数，第四层仍允许放入普通物品。换父时必须连同整棵子树一起检查。
+  function fits(node: ObjectFact, ancestors: number): boolean {
+    if (!node.access) return true
+    if (ancestors >= MAX_CONTAINER_DEPTH) return false
+    const children = state.children.get('entity:' + node.entityId)
+    if (children)
+      for (const id of children) {
+        const child = state.objects.get(id)
+        if (!child || typeof child === 'string' || !fits(child, ancestors + 1)) return false
+      }
+    return true
+  }
+  if (!fits(next, depth)) return 'container depth limit exceeded'
+}
+
+const objectEvents = new Set([
+  'entity.upsert',
+  'entity.transferred',
+  'entity.taken',
+  'entity.created',
+  'entity.removed',
+  'entity.reparented',
+  'entity.access-changed',
+])
+
+function step(state: Snapshot, event: RulebookEvent, previous?: Snapshot, candidate = false) {
   const data = worldJsonObject(event.data)
-  if (!data) return
-  const { characterId, entityId } = data
   const type = event.eventType
-  if (typeof characterId === 'string' && type.startsWith('character.')) {
-    const next = actorAfter(state.actors.get(characterId) ?? base?.actor(characterId), characterId, type, data)
+  if (type.startsWith('character.') && typeof data?.characterId === 'string') {
+    const { characterId } = data
+    const next = actorAfter(state.actors.get(characterId), characterId, type, data)
     if (!next) return
     if (state.actors === previous?.actors) state.actors = new Map(state.actors)
     state.actors.set(characterId, next)
-  } else if (
-    typeof entityId === 'string' &&
-    (type === 'entity.upsert' || type === 'entity.transferred' || type === 'entity.taken')
-  ) {
-    const current = state.objects.get(entityId) ?? base?.object(entityId)
-    if (typeof current === 'string') return
-    const next = objectAfter(current, entityId, type, data)
-    // 单点读取只报告该实体的首个错误，全量交互快照仍按事件顺序拒绝整个损坏前缀。
-    if (typeof next === 'string') {
-      if (base) throw new TypeError(next)
-      state.firstError ??= next
-    }
-    if (state.objects === previous?.objects) state.objects = new Map(state.objects)
-    state.objects.set(entityId, next)
+    return
   }
+  if (!objectEvents.has(type)) return
+  if (typeof data?.entityId !== 'string') throw new TypeError(`${type} requires entityId`)
+  const { entityId } = data
+  const current = state.objects.get(entityId)
+  if (typeof current === 'string') {
+    if (candidate) throw new TypeError(current)
+    return
+  }
+  let next = state.tombstones.has(entityId)
+    ? `cannot reuse tombstoned entity: ${entityId}`
+    : objectAfter(current, entityId, type, data)
+  if (next === null && state.children.get('entity:' + entityId)?.size) next = 'cannot remove a non-empty container'
+  if (next && typeof next !== 'string' && !sameParent(next.parent, current?.parent)) {
+    if (!current && state.objects.size >= MAX_LIVE_ENTITIES) next = 'live entity limit exceeded'
+    else next = placementError(state, next) ?? next
+  }
+  // 单点读取只报告该实体的首个错误，全量快照按事件顺序拒绝整个损坏前缀。
+  if (typeof next === 'string') {
+    if (candidate) throw new TypeError(next)
+    state.firstError ??= next
+  } else if (!current || !next || !sameParent(current.parent, next.parent)) {
+    if (current) editChildren(state, previous, current.parent).delete(entityId)
+    if (next) editChildren(state, previous, next.parent).add(entityId)
+  }
+  if (state.objects === previous?.objects) state.objects = new Map(state.objects)
+  if (next === null) {
+    state.objects.delete(entityId)
+    state.children.delete('entity:' + entityId)
+    if (state.tombstones === previous?.tombstones) state.tombstones = new Set(state.tombstones)
+    state.tombstones.add(entityId)
+  } else state.objects.set(entityId, next)
 }
 
 function readIndex(state: Snapshot): WorldFactIndex {
@@ -228,6 +385,9 @@ function readIndex(state: Snapshot): WorldFactIndex {
   const assertValid = () => {
     if (state.firstError !== undefined) throw new TypeError(state.firstError)
   }
+  const perception = objectPerception(object, location)
+  const childrenOf = (parent: ObjectParent) =>
+    Array.from(state.children.get(parentKey(parent)) ?? [], id => object(id)!)
   return Object.freeze({
     actor,
     location,
@@ -238,12 +398,28 @@ function readIndex(state: Snapshot): WorldFactIndex {
       assertValid()
       return Array.from(state.objects.values()) as ObjectFact[]
     },
-    ...objectPerception(object, location),
+    isTombstone: (id: string) => state.tombstones.has(id),
+    liveObjectCount: () => state.objects.size,
+    childrenOf,
+    visibleChildrenOf(
+      actorId: string,
+      id: string,
+      present: readonly string[],
+      options?: { readonly witnessedHolderId?: string | null },
+    ) {
+      const access = object(id)?.access
+      if (!(access?.open || access?.transparent) || !perception.isObjectVisibleTo(actorId, id, present, options))
+        return []
+      return childrenOf({ kind: 'entity', id })
+    },
+    ...perception,
   })
 }
 
 const fold = foldEvents<{ state: Snapshot; index: WorldFactIndex }>((previous, events, start) => {
-  const state: Snapshot = previous ? { ...previous.state } : { actors: new Map(), objects: new Map() }
+  const state: Snapshot = previous
+    ? { ...previous.state }
+    : { actors: new Map(), objects: new Map(), children: new Map(), tombstones: new Set() }
   for (let i = start; i < events.length; i++) step(state, events[i]!, previous?.state)
   return { state, index: readIndex(state) }
 })
@@ -252,19 +428,25 @@ export function worldFactIndex(events: readonly RulebookEvent[]): WorldFactIndex
   return fold(events).index
 }
 
-/** 一批候选独享稀疏变更表，失败直接丢弃，不写回历史前缀。 */
-export function worldFactOverlay(events: readonly RulebookEvent[]) {
-  const base = worldFactIndex(events)
-  const state: Snapshot = { actors: new Map(), objects: new Map() }
-  const location = (id: string) => (state.actors.get(id) ?? base.actor(id))?.locationId
-  const object = (id: string) => {
-    const value = state.objects.get(id)
-    return typeof value === 'object' ? value : base.object(id)
-  }
+interface FactOverlay extends WorldFactIndex {
+  step(draft: RulebookEvent): void
+  fork(): FactOverlay
+}
+
+function overlay(previous: Snapshot): FactOverlay {
+  const state = { ...previous }
   return {
-    location,
-    object,
-    ...objectPerception(object, location),
-    step: (draft: RulebookEvent) => step(state, draft, undefined, base),
+    ...readIndex(state),
+    step: (draft: RulebookEvent) => step(state, draft, previous, true),
+    fork() {
+      // 分叉后的两个候选均在首次写入时复制，观察检查点不会串入后续变化。
+      previous = { ...state }
+      return overlay(previous)
+    },
   }
+}
+
+/** 候选与已提交前缀共享只读表，首次写入才复制，失败时直接丢弃。 */
+export function worldFactOverlay(events: readonly RulebookEvent[]) {
+  return overlay(fold(events).state)
 }

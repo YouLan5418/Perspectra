@@ -13,7 +13,13 @@ import {
   type WorldEventDraft,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { currentCharacterLifecycle, currentLocation, type RulebookRegistry } from '@perspectra/core/kernel'
+import {
+  currentCharacterLifecycle,
+  currentLocation,
+  worldFactIndex,
+  type RulebookRegistry,
+} from '@perspectra/core/kernel'
+import { requiresSerialSettlement } from './scene-access.ts'
 import type { CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 import { mindPolicyEvent } from '../store/world-store.ts'
 import type { ActionFootprint } from './action-footprint.ts'
@@ -194,7 +200,16 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
       )
       return false
     }
-    if (resolution.events.some(row => row.eventType === 'external-action.recorded')) return false
+    if (
+      resolution.events.some(row => {
+        if (row.eventType === 'external-action.recorded' || requiresSerialSettlement(row.eventType)) return true
+        if (row.eventType !== 'entity.transferred') return false
+        if (!isJsonObject(row.data) || typeof row.data.entityId !== 'string') return true
+        const item = worldFactIndex(history).object(row.data.entityId)
+        return !item || item.access !== undefined || item.parent.kind === 'entity'
+      })
+    )
+      return false
     // A trusted binding may only affect the named object, never a second role, speech or an activity.
     if (action.actionType === 'move') {
       if (

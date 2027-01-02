@@ -177,8 +177,9 @@ export class SpeakMoveRulebook {
     const state = interactionFacts(events)
     if (state.lifecycle(characterId) !== 'active') return []
     const from = state.location(characterId)
+    const exits = manifest.locations.find(location => location.locationId === from)?.exits
     return manifest.locations
-      .filter(location => location.locationId !== from)
+      .filter(({ locationId }) => locationId !== from && (exits === undefined || exits.includes(locationId)))
       .map(({ locationId, name }) => ({ locationId, name }))
   }
 
@@ -218,6 +219,9 @@ export class SpeakMoveRulebook {
       const from = currentLocation(events, characterId)
       if (from === target)
         return rejectRulebookResolution(characterId, action.actionType, 'character is already at the target location')
+      const exits = manifest.locations.find(location => location.locationId === from)?.exits
+      if (exits !== undefined && !exits.includes(target))
+        return rejectRulebookResolution(characterId, action.actionType, 'LOCATION_EXIT_UNREACHABLE')
       const moveEvent: WorldEventDraft = {
         eventType: 'character.moved',
         eventVersion: 1,

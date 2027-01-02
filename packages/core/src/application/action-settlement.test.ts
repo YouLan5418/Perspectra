@@ -179,6 +179,11 @@ it('classifies only known drafts without interpreting their data or rewriting th
   const entries = [
     ['entity.transferred', 'object'],
     ['entity.upsert', 'object'],
+    ['entity.created', 'object'],
+    ['entity.reparented', 'object'],
+    ['entity.access-changed', 'object'],
+    ['entity.removed', 'object'],
+    ['component.updated', 'component'],
     ['status.updated', 'component'],
     ['character.moved', 'movement'],
     ['scene.member_joined', 'movement'],
@@ -377,6 +382,23 @@ it('distinguishes an actor transfer from a rule transfer and keeps scripted spee
     interaction: transfer.data,
     speech: speech.data,
   })
+})
+
+it('主动换父只向行动者本人提供容器细节，旁观者看不到子项与来源模块', () => {
+  const transfer = draft('entity.reparented', {
+    characterId: actorId,
+    interactionId: 'take',
+    entityId: 'secret',
+    sourceModuleId: 'private-module',
+    fromParent: { kind: 'entity', id: 'box' },
+    toParent: { kind: 'character', id: actorId },
+  })
+  const { immediate, character } = fixture().both('interact', { status: 'accepted', events: [transfer] })
+  for (const events of [immediate, character.events]) {
+    expect(observations(events, actorId)[0]?.content.interaction).toMatchObject({ entityId: 'secret' })
+    expect(JSON.stringify(observations(events, actorId))).not.toContain('private-module')
+    expect(JSON.stringify(observations(events, npc))).not.toMatch(/secret|box|private-module/)
+  }
 })
 
 const hello = { actionType: 'speak', parameters: { text: '你好' } }

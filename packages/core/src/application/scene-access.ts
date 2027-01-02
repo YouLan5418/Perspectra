@@ -2,6 +2,16 @@ import { isJsonObject, type WorldJsonObject, type WorldJsonValue } from '@perspe
 import type { RulebookResolution } from '@perspectra/core/kernel'
 import type { SceneAccess } from './logical-order.ts'
 
+export function requiresSerialSettlement(eventType: string) {
+  return (
+    eventType === 'entity.created' ||
+    eventType === 'entity.reparented' ||
+    eventType === 'entity.access-changed' ||
+    eventType === 'entity.removed' ||
+    eventType === 'component.updated'
+  )
+}
+
 /** Bound to a single local turn, never inferred from model-generated text. */
 export function sceneAccess(
   turn: object,
@@ -14,11 +24,14 @@ export function sceneAccess(
   if (!location || context.activity !== undefined || !Array.isArray(context.affordances)) return
   const people = new Set([actorId, ...observers])
   const items = new Set<string>()
+  const containerItems = new Set<string>()
   const current = isJsonObject(context.items) && context.items.current
   if (!Array.isArray(current)) return
   for (const item of current) {
     if (!isJsonObject(item) || typeof item.entityId !== 'string') return
     items.add(item.entityId)
+    if (item.access !== undefined || (isJsonObject(item.parent) && item.parent.kind === 'entity'))
+      containerItems.add(item.entityId)
   }
   const destinations = new Set<string>()
   const offered: { bindingId: string; target: string; id: string; version: number }[] = []
@@ -86,7 +99,7 @@ export function sceneAccess(
       if (result.status !== 'accepted' || result.manifestation || result.interactionTrace || !result.events.length)
         return false
       return result.events.every(({ eventType, data }) => {
-        if (!isJsonObject(data)) return false
+        if (requiresSerialSettlement(eventType) || !isJsonObject(data)) return false
         switch (eventType) {
           case 'character.speak':
             return canSpeak && data.characterId === actorId && localRecipients(data.addresseeIds)
@@ -109,6 +122,7 @@ export function sceneAccess(
               data.characterId === actorId &&
               typeof data.entityId === 'string' &&
               items.has(data.entityId) &&
+              !containerItems.has(data.entityId) &&
               (data.toHolderId === null
                 ? data.toLocationId === location
                 : typeof data.toHolderId === 'string' && people.has(data.toHolderId))

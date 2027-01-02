@@ -1,5 +1,6 @@
 import {
   failWorld,
+  hasExactKeys,
   hashWorldJson,
   resolutionAuthority,
   type ActionRequest,
@@ -7,7 +8,7 @@ import {
   type WorldHash,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { type RulebookEvent, type RulebookResolution } from '@perspectra/core/kernel'
+import { worldJsonObject, type RulebookEvent, type RulebookResolution } from '@perspectra/core/kernel'
 
 export function bindPlayerProvisional(
   address: WorldAddress,
@@ -116,6 +117,13 @@ export function provisionalReactionView(input: ProvisionalReactionInput): WorldJ
   if (visibility === 'occurrence_only')
     return { ...identity, observation: { contentVisibility: 'occurrence_only', actionType: 'private_interaction' } }
   const events = binding.events.map(value => value.event)
+  // 同一批次可能先从容器取出，再走旧式顶层交接。不能靠后一个事件公开隐藏子项。
+  const privateItems = new Set<string>()
+  for (const event of events) {
+    if (!['entity.created', 'entity.reparented', 'entity.removed'].includes(event.eventType)) continue
+    const data = worldJsonObject(event.data)
+    if (typeof data?.entityId === 'string') privateItems.add(data.entityId)
+  }
   return {
     ...identity,
     observation: {
@@ -124,11 +132,30 @@ export function provisionalReactionView(input: ProvisionalReactionInput): WorldJ
       status: binding.status,
       reason: binding.reason,
       effects: events
-        .filter(event =>
-          ['character.speak', 'character.moved', 'entity.transferred', 'character.manifested'].includes(
-            event.eventType,
-          ),
-        )
+        .filter(event => {
+          // 临时反应没有观察者的父链授权，只允许旧式顶层交接，排除规则搬运和容器内部变化。
+          if (event.eventType !== 'entity.transferred')
+            return ['character.speak', 'character.moved', 'character.manifested'].includes(event.eventType)
+          const data = worldJsonObject(event.data)
+          return (
+            data &&
+            typeof data.entityId === 'string' &&
+            !privateItems.has(data.entityId) &&
+            hasExactKeys(data, [
+              'entityId',
+              'characterId',
+              'interactionId',
+              'fromHolderId',
+              'fromLocationId',
+              'toHolderId',
+              'toLocationId',
+            ]) &&
+            data.characterId === binding.action.actorId &&
+            data.interactionId !== binding.action.actionId &&
+            (typeof data.fromLocationId === 'string' || typeof data.fromHolderId === 'string') &&
+            (typeof data.toLocationId === 'string' || typeof data.toHolderId === 'string')
+          )
+        })
         .map(event => ({ eventType: event.eventType, data: event.data })),
     },
   }

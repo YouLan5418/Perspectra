@@ -1,10 +1,21 @@
-import type { WorldEventDraft } from '@perspectra/sdk/contracts'
+import { hashWorldJson, type WorldEventDraft } from '@perspectra/sdk/contracts'
 import {
+  MAX_CREATED_ENTITIES_PER_ACTION,
   worldFactIndex,
   worldFactOverlay,
   type CompiledWorldManifest,
+  type ObjectFact,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
+import { isRuntimeEvent } from '../store/runtime-events.ts'
+
+export function deterministicEntityId(input: {
+  readonly actionId: string
+  readonly ordinal: number
+  readonly sourceModuleId?: string
+}): string {
+  return `entity:${hashWorldJson('v2-dynamic-entity-id/v1', input).slice(7, 23)}`
+}
 
 function object(value: unknown, what: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(what + '必须是对象')
@@ -27,7 +38,7 @@ export function actorTransfer<E extends { readonly eventType: string; readonly d
 ): E | undefined {
   return events.find(
     event =>
-      event.eventType === 'entity.transferred' &&
+      (event.eventType === 'entity.transferred' || event.eventType === 'entity.reparented') &&
       (event.data as { interactionId?: unknown } | undefined)?.interactionId !== actionId,
   )
 }
@@ -49,15 +60,23 @@ export function itemIsReachable(
 /** The physical facts a candidate may state, checked in order against the prefix it would extend. A contradicting
  * custody event in the log would make every later fold of that entity throw, so it must never get there. */
 export function assertPhysicalEffects(input: {
-  readonly manifest: Pick<CompiledWorldManifest, 'characters' | 'locations' | 'entities'>
+  readonly manifest: Pick<CompiledWorldManifest, 'characters' | 'locations' | 'entities' | 'entityTemplates'>
   readonly events: readonly RulebookEvent[]
   readonly drafts: readonly WorldEventDraft[]
+  readonly writeAuthority?: {
+    readonly containers?: ReadonlySet<string>
+    readonly createTemplates?: ReadonlySet<string>
+    readonly removeEntities?: ReadonlySet<string>
+    readonly removeTemplates?: ReadonlySet<string>
+  }
   /** The bound actor of an immediate round; only they can walk. Omitted for a rule layer's own proposal. */
   readonly actorId?: string | undefined
   /** Others the caller lets this round move, such as the participants an activity result sends home. */
   readonly allowedMovers?: readonly string[] | undefined
 }): void {
   const facts = worldFactOverlay(input.events)
+  const authority = input.writeAuthority
+  let created = 0
   const character = (id: unknown): void => {
     if (!input.manifest.characters.some(row => row.characterId === id))
       throw new TypeError('physical effect names an undeclared character: ' + String(id))
@@ -68,6 +87,17 @@ export function assertPhysicalEffects(input: {
   }
   const custody = (entityId: string, why: string): TypeError =>
     new TypeError(`effect on ${entityId} contradicts committed custody: ${why}`)
+  const validateParent = ({ parent }: ObjectFact) => {
+    // 容器存在性、深度和容量由候选索引在修改父指针前统一检查。
+    if (parent.kind === 'character') character(parent.id)
+    if (parent.kind === 'location') location(parent.id)
+  }
+  const componentTarget = (entry: unknown) => {
+    const target = object(object(entry, '组件记录').target, '组件目标')
+    if (target.kind === 'location') location(target.id)
+    else if (target.kind !== 'entity' || typeof target.id !== 'string' || !facts.object(target.id))
+      throw new TypeError('component target is not a live entity')
+  }
   for (const draft of input.drafts) {
     const data = (draft.data ?? {}) as Record<string, unknown>
     const entityId = String(data.entityId)
@@ -94,17 +124,57 @@ export function assertPhysicalEffects(input: {
         throw custody(entityId, `it is at ${before.holderId ?? before.locationId}`)
       }
       continue
+    } else if (draft.eventType === 'component.updated') {
+      isRuntimeEvent(draft)
+      for (const change of data.changes as unknown[]) componentTarget(change)
+      for (const reveal of data.reveals as unknown[]) {
+        componentTarget(reveal)
+        character(object(reveal, '组件揭示').observerId)
+      }
+      continue
+    } else if (
+      draft.eventType === 'entity.created' ||
+      draft.eventType === 'entity.reparented' ||
+      draft.eventType === 'entity.access-changed' ||
+      draft.eventType === 'entity.removed'
+    ) {
+      isRuntimeEvent(draft)
+      if (data.characterId !== undefined) character(data.characterId)
+      if (draft.eventType === 'entity.created') {
+        if (++created > MAX_CREATED_ENTITIES_PER_ACTION)
+          throw new TypeError('entity creation limit per action exceeded')
+        const template = input.manifest.entityTemplates?.find(row => row.templateId === data.templateId)
+        if (!template) throw new TypeError('undeclared entity template')
+        if (authority && !authority.createTemplates?.has(template.templateId))
+          throw new TypeError('missing create template authority')
+      } else {
+        const before = facts.object(entityId)
+        if (!before) throw custody(entityId, 'it does not exist')
+        if (
+          authority &&
+          draft.eventType === 'entity.access-changed' &&
+          !authority.containers?.has(entityId) &&
+          !(before.templateId && authority.containers?.has(before.templateId))
+        )
+          throw new TypeError('missing container authority')
+        if (
+          authority &&
+          draft.eventType === 'entity.removed' &&
+          !authority.removeEntities?.has(entityId) &&
+          !(before.templateId && authority.removeTemplates?.has(before.templateId))
+        )
+          throw new TypeError('missing remove authority')
+      }
+      facts.step(draft)
+      if (draft.eventType === 'entity.created' || draft.eventType === 'entity.reparented')
+        validateParent(facts.object(entityId)!)
+      continue
     } else if (draft.eventType === 'entity.upsert') {
       const before = facts.object(entityId)
       if (before === undefined && !input.manifest.entities.some(row => row.entityId === entityId))
         throw custody(entityId, 'it is not declared')
       facts.step(draft)
-      const after = facts.object(entityId)!
-      // Changing how an item looks never moves it; moves are recorded as transfers, with their witnesses.
-      if (before && (before.holderId !== after.holderId || before.locationId !== after.locationId))
-        throw custody(entityId, 'an upsert cannot move it')
-      if (after.holderId !== null) character(after.holderId)
-      else location(after.locationId)
+      validateParent(facts.object(entityId)!)
       continue
     }
     facts.step(draft)
@@ -205,28 +275,47 @@ export function ruledItemChanges(input: {
 
 type Custody = { readonly holderId: string | null; readonly locationId: string | null }
 
-function kindDraft(entityId: string, before: Custody, kind: unknown): WorldEventDraft {
+function kindDraft(entityId: string, before: ObjectFact, kind: unknown): WorldEventDraft {
   if (typeof kind !== 'string' || kind.trim() === '' || kind.length > 500)
     throw new TypeError('物品外观必须是 1–500 字')
   return {
     eventType: 'entity.upsert',
     eventVersion: 1,
     data:
-      before.holderId === null
-        ? { entityId, locationId: before.locationId, kind }
-        : { entityId, locationId: null, holderId: before.holderId, kind },
+      before.parent.kind === 'entity'
+        ? { entityId, parent: { ...before.parent }, kind }
+        : before.holderId === null
+          ? { entityId, locationId: before.locationId, kind }
+          : { entityId, locationId: null, holderId: before.holderId, kind },
   }
 }
 
 function transferDraft(
   entityId: string,
-  before: Custody,
+  before: ObjectFact,
   destination: Custody,
   actorId: string,
   interactionId: string,
 ): WorldEventDraft {
   if (destination.holderId === before.holderId && destination.locationId === before.locationId)
     throw new TypeError('物品已经在那里：' + entityId)
+  if (before.parent.kind === 'entity') {
+    const toParent =
+      destination.holderId === null
+        ? { kind: 'location', id: destination.locationId }
+        : { kind: 'character', id: destination.holderId }
+    return {
+      eventType: 'entity.reparented',
+      eventVersion: 1,
+      data: {
+        entityId,
+        characterId: actorId,
+        interactionId,
+        fromParent: { ...before.parent },
+        toParent,
+      },
+    }
+  }
   return {
     eventType: 'entity.transferred',
     eventVersion: 1,

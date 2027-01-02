@@ -111,16 +111,6 @@ export function interactionHostSnapshot(
     characterStates.set(characterId, state)
     targets.push({ ref: { kind: 'character', id: characterId }, state })
   }
-  const entityStates = new Map<string, WorldJsonObject>()
-  for (const entity of manifest.entities) {
-    const current = facts.object(entity.entityId)
-    const state: WorldJsonObject =
-      current === undefined
-        ? { locationId: null, holderId: null, kind: entity.kind }
-        : { locationId: current.locationId, holderId: current.holderId, kind: current.kind }
-    entityStates.set(entity.entityId, state)
-    targets.push({ ref: { kind: 'entity', id: entity.entityId }, state })
-  }
   const actor = characterStates.get(actorId)
   const actorLocation = actor?.locationId as string | null | undefined
   const actorScenes = actor?.sceneIds as readonly string[] | undefined
@@ -132,11 +122,11 @@ export function interactionHostSnapshot(
     const sharesScene = actorScenes !== undefined && scenes.some(scene => actorScenes.includes(scene))
     if (coLocated || sharesScene) authorizedTargets.push({ kind: 'character', id: characterId })
   }
-  for (const [entityId, state] of entityStates) {
-    if (state.holderId === actorId) authorizedTargets.push({ kind: 'entity', id: entityId })
-    else if (state.holderId === null && typeof actorLocation === 'string' && state.locationId === actorLocation) {
-      authorizedTargets.push({ kind: 'entity', id: entityId })
-    }
+  for (const { entityId, locationId, holderId, kind } of facts.objects()) {
+    const ref = { kind: 'entity' as const, id: entityId }
+    targets.push({ ref, state: { locationId, holderId, kind } })
+    // 冻结交互从未授权拿取他人随身物，不传入额外的持有人名单。
+    if (facts.isObjectReachableBy(actorId, entityId, [])) authorizedTargets.push(ref)
   }
   return { targets, authorizedTargets }
 }

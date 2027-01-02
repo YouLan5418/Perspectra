@@ -26,6 +26,11 @@ import type { SceneDecisionService } from './scene-decision.ts'
 // 只标注现有草稿的领域，保留原始版本、数据和顺序。归类不授予写权，未登记的事件仍原样提交。
 const effectKinds = {
   'entity.upsert': 'object',
+  'entity.created': 'object',
+  'entity.reparented': 'object',
+  'entity.access-changed': 'object',
+  'entity.removed': 'object',
+  'component.updated': 'component',
   'entity.transferred': 'object',
   'entity.taken': 'object',
   'status.updated': 'component',
@@ -275,9 +280,19 @@ export function settleActionEffects(input: SettlementInput) {
       ...(round ? { reason: resolution.reason ?? null } : {}),
       ...(speech === undefined ? {} : { speech: speech.data }),
       ...(expression === undefined ? {} : { manifestation: expression.data }),
-      ...(transfer === undefined ? {} : { interaction: transfer.data }),
+      ...(transfer?.eventType === 'entity.transferred' ? { interaction: transfer.data } : {}),
     },
-    perObserver: input.perObserver,
+    // 换父事件的两端可能是未公开的容器，只有操作本人能收到本次搬动的细节。
+    perObserver: observerId => {
+      const content = input.perObserver(observerId)
+      if (transfer?.eventType !== 'entity.reparented' || observerId !== actorId) return content
+      const { entityId, characterId, interactionId, fromParent, toParent } = transfer.data as WorldJsonObject
+      if (characterId !== actorId) return content
+      return {
+        ...content,
+        interaction: { entityId, characterId, interactionId, fromParent, toParent } as WorldJsonObject,
+      }
+    },
     playerBindings,
     ...(immediate ? { observationId: (observerId: CharacterId) => `${actionId}:${observerId}` } : {}),
   })
