@@ -18,15 +18,15 @@
 
 | 任务 | 实际验证 | 任务上限 |
 | --- | --- | --- |
-| Static checks | TypeScript、生产路径边界、Lint、格式 | 15 分钟 |
+| Static checks | TypeScript、生产路径边界、Lint、格式、现行文档链接 | 15 分钟 |
 | Launcher checks | Vue 类型、Launcher 单元测试、Launcher／创作台／透视前端构建 | 15 分钟 |
-| Regression 1/4–4/4 | 全部默认回归，每片一台机器、片内文件串行 | 每片 30 分钟 |
+| Regression 1/6–6/6 | 全部默认回归，每片一台机器、片内文件串行 | 每片 30 分钟 |
 | Runtime build checks | 后端与记忆资源构建、隔离创作 CLI 实际执行 | 15 分钟 |
-| check | 检查全部前置结果，任何失败、取消或跳过均不通过 | 5 分钟 |
+| check | 检查全部前置结果（`ubuntu-latest`），任何失败、取消或跳过均不通过 | 5 分钟 |
 
 自动运行于向 `main` 的 push、所有 pull request 和合并队列；任意分支可通过 `workflow_dispatch` 手动验证。不再对每个未开 PR 的实验分支 push 自动运行；同一 PR 的更新会取消过期运行。推送主线与 PR 事件分属不同并发组，不会相互取消。不使用路径过滤，避免必需检查因文件分类缺失而一直等待。矩阵 `fail-fast: false` 保留其他分片的结果。
 
-分片直接使用 Vitest 的 `--shard=N/4` 与原有 `vitest.regression.config.ts`，没有维护另一份易遗漏的测试清单。`tests/experiments` 仍按原有默认配置排除；这次没有扩大排除范围，也没有降低断言或加入测试重试。
+分片直接使用 Vitest 的 `--shard=N/6` 与原有 `vitest.regression.config.ts`，没有维护另一份易遗漏的测试清单。`tests/experiments` 仍按原有默认配置排除；这次没有扩大排除范围，也没有降低断言或加入测试重试。
 
 ## 环境与失败诊断
 
@@ -57,9 +57,10 @@ corepack pnpm@11.7.0 typecheck
 node scripts/check-host-boundaries.mjs
 corepack pnpm@11.7.0 lint
 corepack pnpm@11.7.0 format:check
+node scripts/docs/check-links.mjs
 
-# 某一回归分片；N 使用 1、2、3、4
-corepack pnpm@11.7.0 test --maxWorkers=1 --shard=1/4 --reporter=default --reporter=junit --outputFile=.tmp/ci/regression-1.xml
+# 某一回归分片；N 使用 1..6
+corepack pnpm@11.7.0 test --maxWorkers=1 --shard=1/6 --reporter=default --reporter=junit --outputFile=.tmp/ci/regression-1.xml
 
 # 完整默认回归
 corepack pnpm@11.7.0 test --maxWorkers=1

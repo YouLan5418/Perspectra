@@ -19,7 +19,7 @@ runs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         "path=$storePath" >> $env:GITHUB_OUTPUT
     - name: Cache dependency downloads
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ steps.store.outputs.path }}
         key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.node-version', 'pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
@@ -28,7 +28,7 @@ runs:
       run: corepack pnpm@11.7.0 install --frozen-lockfile
     - name: Cache frozen E5 assets
       if: inputs.memory == 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: .tmp/hindsight-e5-small
         key: e5-${{ runner.os }}-${{ hashFiles('packages/memory-core/e5-assets.json') }}
