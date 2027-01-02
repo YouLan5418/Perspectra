@@ -140,15 +140,17 @@ export function isRuntimeEvent({ eventType, eventVersion, data }: WorldEventDraf
   }
 
   if (eventType === 'entity.reparented') {
-    jsonKeysAt(row, eventType, ['entityId', 'fromParent', 'toParent', 'characterId', 'interactionId'], {
-      optional: ['sourceModuleId'],
+    jsonKeysAt(row, eventType, ['entityId', 'fromParent', 'toParent', 'interactionId'], {
+      optional: ['characterId', 'sourceModuleId'],
     })
     jsonTextAt(row.entityId, `${eventType}.entityId`)
     assertObjectParent(row.fromParent, `${eventType}.fromParent`)
     assertObjectParent(row.toParent, `${eventType}.toParent`)
-    jsonTextAt(row.characterId, `${eventType}.characterId`)
+    if (row.characterId !== undefined) jsonTextAt(row.characterId, `${eventType}.characterId`)
     jsonTextAt(row.interactionId, `${eventType}.interactionId`)
     if (row.sourceModuleId !== undefined) jsonTextAt(row.sourceModuleId, `${eventType}.sourceModuleId`)
+    if (row.characterId === undefined && row.sourceModuleId === undefined)
+      throw new TypeError(`${eventType} requires characterId or sourceModuleId`)
     return true
   }
 

@@ -158,9 +158,10 @@ function objectAfter(
     if (!sameParent(state.parent, parentOf(data.fromParent))) return `${invalid}: fromParent mismatch`
     if (type === 'entity.removed') return null
     const parent = parentOf(data.toParent)
-    return parent && typeof data.characterId === 'string' && typeof data.interactionId === 'string'
-      ? move(parent)
-      : malformed
+    const hasActorOrModule =
+      (typeof data.characterId === 'string' && data.characterId.trim().length > 0) ||
+      (typeof data.sourceModuleId === 'string' && data.sourceModuleId.trim().length > 0)
+    return parent && hasActorOrModule && typeof data.interactionId === 'string' ? move(parent) : malformed
   }
   if (type === 'entity.access-changed') {
     if (
