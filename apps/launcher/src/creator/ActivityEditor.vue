@@ -861,6 +861,16 @@ defineExpose({
     if (!record) drawer.value = 'library'
   },
   focusField,
+  async focusVariable(key: string) {
+    const variable = current.value?.variables?.find(v => v.key === key)
+    if (!variable) throw new Error('找不到这个活动变量，请返回状态中心重新核对。')
+    await nextTick()
+    if (flow.value) canvas.value?.focus(key, 'local')
+    else {
+      editNode('start')
+      editVariable('definition', variable)
+    }
+  },
   async openChoice(key: string, id: string) {
     await ready
     await refresh()

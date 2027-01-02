@@ -14,6 +14,9 @@ import {
   FlaskConical,
   Image,
 } from '@lucide/vue'
+import { configObject } from '@perspectra/world-pack/editor-config'
+import type { stageBook } from '../../../host/src/editor/stage.ts'
+import { pluginEnabled } from './studio-navigation.ts'
 import { openingCast } from './workbench-model.ts'
 import { editorRequest } from './editor-api.ts'
 import type { worldRecords } from '../../../host/src/editor/world-records.ts'
@@ -26,6 +29,8 @@ const emit = defineEmits<{
   frames: []
   open: [
     section:
+      | 'matrix'
+      | 'location'
       | 'flow'
       | 'map'
       | 'character'
@@ -38,6 +43,7 @@ const emit = defineEmits<{
       | 'reflection'
       | 'actor-tree',
     id?: string,
+    field?: string,
   ]
   check: []
   slot: [id: string]
@@ -57,6 +63,22 @@ const data = ref<{
 const image = ref<ReturnType<typeof stageArtPreview>>(),
   error = ref(''),
   pending = ref(true)
+const stage = ref<Awaited<ReturnType<typeof stageBook>>>()
+const stageError = ref('')
+const autoplay = computed(() => {
+  const config = configObject(stage.value?.config.autoplay)
+  if (typeof config.activity !== 'string') return
+  const id = config.activity
+  const graph = data.value?.activities.find(a => a.key === id)
+  return { id, label: graph?.title ?? id, graph: !!graph, script: data.value?.scripts.includes(id) }
+})
+onMounted(async () => {
+  try {
+    stage.value = await editorRequest('stage', { kind: 'stage' })
+  } catch (e) {
+    stageError.value = (e as Error).message
+  }
+})
 const cast = computed(() => openingCast(props.book.records))
 const waitingPlaces = computed(() => {
   const places = new Set(cast.value.waiting.map(r => r.values.initialLocationId))
@@ -144,56 +166,77 @@ async function cover(e: Event) {
       </header>
       <slot />
       <p v-if="error" role="alert">{{ error }}</p>
-      <div class="summary">
-        <section class="opening">
-          <h2>玩家开局</h2>
-          <div v-for="s in slots" :key="s.id" class="opening-slot">
-            <button class="slot-row" @click="emit('slot', s.id)">
-              <Users /><span>玩家角色</span><strong>{{ s.actor?.name ?? s.name }}</strong
-              ><ChevronRight />
-            </button>
-            <button class="slot-row" @click="emit('open', 'map', s.place?.id)">
-              <MapPin /><span>初始地点</span><strong>{{ s.place?.name ?? '未指定' }}</strong
-              ><ChevronRight />
-            </button>
-            <div class="companions" v-if="s.present.length">
-              <span>同场角色</span>
-              <button v-for="r in s.present.slice(0, 6)" :key="r.id" @click="emit('open', 'character', r.id)">
-                {{ r.name }}
-              </button>
-              <button v-if="s.present.length > 6" @click="emit('open', 'map', s.place?.id)">
-                查看全部 {{ s.present.length }} 人
-              </button>
-            </div>
+      <section class="opening" aria-label="玩家开局">
+        <h2>玩家开局</h2>
+        <div v-for="s in slots" :key="s.id" class="opening-slot">
+          <div>
+            <small>玩家角色</small>
+            <button @click="emit('slot', s.id)">{{ s.actor?.name ?? s.name }}</button>
+            <button v-if="s.actor" class="open-file" @click="emit('open', 'character', s.actor.id)">角色档案</button>
           </div>
-          <p v-if="!slots.length">没有找到玩家开局，运行校验可查看源包问题。</p>
-          <div class="quick-actions">
-            <button @click="emit('open', 'setup')">编辑开局设定</button>
+          <ArrowRight />
+          <div>
+            <small>初始地点</small>
+            <button v-if="s.place" @click="emit('open', 'location', s.place.id)">{{ s.place.name }}</button>
             <button
-              class="launch-game"
-              :disabled="testing"
-              title="通过启动器使用正式档案和游玩模型"
-              @click="emit('launch')"
+              v-else
+              @click="s.actor ? emit('open', 'character', s.actor.id, 'initialLocationId') : emit('slot', s.id)"
             >
-              <Play />启动
+              未指定
             </button>
           </div>
-        </section>
-        <section class="content-index">
-          <h2>作品内容</h2>
-          <div class="indexes">
-            <button v-for="entry in indexes" :key="entry.kind" @click="emit('records', entry.kind)">
-              <component :is="entry.icon" /><span>{{ entry.name }}</span>
-              <b>{{ book.records.filter(r => r.kind === entry.kind).length }}</b>
-              <ChevronRight />
+          <ArrowRight />
+          <div>
+            <small>同场角色 · {{ s.present.length }}</small>
+            <button v-for="r in s.present.slice(0, 3)" :key="r.id" @click="emit('open', 'character', r.id)">
+              {{ r.name }}
+            </button>
+            <button v-if="!s.present.length || s.present.length > 3" @click="emit('open', 'map', s.place?.id)">
+              {{ s.present.length ? '查看全部' : '安排入场' }}
             </button>
           </div>
-          <div class="quick-actions">
-            <button @click="emit('open', 'interactions')"><MessagesSquare />日常交互</button>
-            <button @click="emit('open', 'stage')"><Image />舞台与美术</button>
+          <ArrowRight />
+          <div>
+            <small>开场自动推进</small>
+            <button @click="emit('open', 'stage', undefined, 'autoplay')">
+              {{ stageError ? '核对配置' : !stage ? '读取中…' : autoplay ? '舞台设置' : '未设置' }}
+            </button>
+            <button v-if="autoplay?.graph" @click="emit('activity', autoplay.id)">{{ autoplay.label }}</button>
+            <button v-else-if="autoplay?.script" @click="emit('script', autoplay.id)">{{ autoplay.label }}</button>
+            <span v-else-if="autoplay">{{ autoplay.label }}</span>
+            <button v-else class="open-file" @click="emit('activity')">活动目录</button>
           </div>
-        </section>
-      </div>
+        </div>
+        <p v-if="!slots.length">没有找到玩家开局，运行校验可查看源包问题。</p>
+        <p role="alert" v-if="stageError">舞台配置读取失败 · {{ stageError }}</p>
+        <p v-if="stage?.customPage">以上为默认舞台配置。自定义页面的开场请在实际页面核对。</p>
+        <div class="quick-actions">
+          <button @click="emit('open', 'setup')">世界基调与设定</button>
+          <button @click="emit('open', 'matrix')"><Users />认知隔离总览</button>
+          <button
+            class="launch-game"
+            :disabled="testing"
+            title="通过启动器使用正式档案和游玩模型"
+            @click="emit('launch')"
+          >
+            <Play />启动
+          </button>
+        </div>
+      </section>
+      <section class="content-index">
+        <h2>作品内容</h2>
+        <div class="indexes">
+          <button v-for="entry in indexes" :key="entry.kind" @click="emit('records', entry.kind)">
+            <component :is="entry.icon" /><span>{{ entry.name }}</span>
+            <b>{{ book.records.filter(r => r.kind === entry.kind).length }}</b>
+            <ChevronRight />
+          </button>
+        </div>
+        <div class="quick-actions">
+          <button @click="emit('open', 'interactions')"><MessagesSquare />日常交互</button>
+          <button @click="emit('open', 'stage')"><Image />舞台与美术</button>
+        </div>
+      </section>
       <div class="companions waiting" v-if="waitingPlaces.length">
         <span>{{ cast.waiting.length }} 名角色有初始地点，尚未加入开局场景</span>
         <button
@@ -208,8 +251,12 @@ async function cover(e: Event) {
       <section class="review decisions" aria-label="角色与剧情">
         <h2>角色与剧情</h2>
         <button @click="emit('open', 'knowledge')">知识库 · 按条件投递</button>
-        <button @click="emit('open', 'autonomy')">自主机会 · 何时行动</button>
-        <button @click="emit('open', 'actor-tree')">行为树 · 如何选行动</button>
+        <button v-if="pluginEnabled(book.enabledPlugins, 'official-autonomy')" @click="emit('open', 'autonomy')">
+          自主机会 · 何时行动
+        </button>
+        <button v-if="pluginEnabled(book.enabledPlugins, 'official-actor-tree')" @click="emit('open', 'actor-tree')">
+          行为树 · 如何选行动
+        </button>
         <button @click="emit('open', 'reflection')">反思 · 学习习惯</button>
       </section>
       <section class="review">
@@ -263,7 +310,6 @@ async function cover(e: Event) {
 }
 .work-identity,
 .heading,
-.slot-row,
 .activity-row,
 .indexes button {
   display: grid;
@@ -328,7 +374,6 @@ h2 {
 .review > span,
 .activities p,
 .opening p,
-.slot-row span,
 .activities h3 {
   font-size: 13px;
   color: var(--work-muted);
@@ -358,32 +403,75 @@ h2 {
   height: 100%;
   cursor: pointer;
 }
-.summary {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: start;
-}
-.summary,
+.opening,
+.content-index,
 .review,
 .activities {
   border-top: 1px solid var(--work-line);
-  padding-block: 20px;
+  padding-block: 18px;
 }
-.summary h2 {
+.opening h2,
+.content-index h2 {
   margin-bottom: 10px;
 }
-.opening,
-.content-index {
+.overview-body {
+  container-type: inline-size;
+}
+.opening-slot {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr) auto) minmax(0, 1.25fr);
+  align-items: center;
+  background: var(--bar);
+  border: 1px solid var(--work-line);
+  border-radius: 7px;
+  gap: 10px;
+  padding: 14px;
+  margin-top: 8px;
+}
+.opening-slot > div {
   min-width: 0;
+  align-self: start;
+  overflow-wrap: anywhere;
 }
-.opening {
-  padding-right: clamp(16px, 2.6vw, 44px);
+.opening-slot > .lucide {
+  color: var(--accent);
+  margin: 0;
 }
-.content-index {
-  padding-left: clamp(16px, 2.6vw, 44px);
-  border-left: 1px solid var(--work-line);
+.opening-slot small {
+  display: block;
+  margin-bottom: 7px;
 }
-.workbook .overview :is(.slot-row, .activity-row, .indexes button):not(.port) {
+.opening-slot button {
+  margin: 2px 4px 2px 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workbook .opening-slot .open-file:not(.port):not(:hover) {
+  background: transparent !important;
+  color: var(--accent) !important;
+  border-color: transparent !important;
+}
+.indexes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@container (max-width: 640px) {
+  .opening-slot,
+  .indexes {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .opening-slot > .lucide {
+    display: none;
+  }
+  .opening-slot small {
+    display: inline-block;
+    width: 7rem;
+  }
+}
+.workbook .overview :is(.activity-row, .indexes button):not(.port) {
   background: transparent !important;
   border: 0 !important;
   border-bottom: 1px solid var(--work-line) !important;
@@ -393,14 +481,8 @@ h2 {
   padding: 8px 4px !important;
   overflow-wrap: anywhere;
 }
-.workbook .overview :is(.slot-row, .activity-row, .indexes button):enabled:hover {
+.workbook .overview :is(.activity-row, .indexes button):enabled:hover {
   background: var(--hover) !important;
-}
-.slot-row {
-  grid-template-columns: 16px auto minmax(0, 1fr) 16px;
-}
-.slot-row strong {
-  text-align: right;
 }
 .indexes button {
   grid-template-columns: 16px 1fr auto 16px;
@@ -450,15 +532,9 @@ h2 {
   display: block;
 }
 @media (max-width: 700px) {
-  .summary,
   .work-identity {
     grid-template-columns: 1fr;
     gap: 16px;
-  }
-  .opening,
-  .content-index {
-    padding: 0;
-    border: none;
   }
   .cover {
     width: 155px;

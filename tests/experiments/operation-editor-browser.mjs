@@ -23,7 +23,10 @@ let phase = 'start',
   page,
   preview
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
-const tab = (page, name) => button(page.locator('nav[aria-label="工作区"]'), name).click()
+async function openSection(page, domain, name) {
+  await button(page.locator('nav[aria-label="工作区"]'), domain).click()
+  if (name) await button(page.locator('nav[aria-label="层级大纲"]'), name).click()
+}
 async function request(page, operation, act, status = 200) {
   const [response] = await Promise.all([
     page.waitForResponse(
@@ -45,7 +48,7 @@ async function openEditor() {
   return p
 }
 async function selectRole(p, character) {
-  await tab(p, '角色与认知')
+  await openSection(p, '角色')
   await p.locator('button.tree-entry[title*="' + character + '"]').click()
   await button(p, '操作授权').click()
   const box = p.getByLabel('操作授权 ' + id, { exact: true })
@@ -57,8 +60,18 @@ try {
   server = await startEditorServer(root, { picker: true })
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', headless: true })
   page = await openEditor()
+  phase = 'matrix'
+  await openSection(page, '角色')
+  await button(page, '阿林 · 开局同场').click()
+  const evidence = page.locator('#studio-evidence')
+  await evidence.getByText('同场角色 · 玩家', { exact: true }).waitFor()
+  await button(evidence, '打开角色档案').click()
+  await page.locator('.outliner [aria-current="page"][title*="character:companion"]').waitFor()
+  await button(page, '钉住对照 · 阿林').click()
   phase = 'author'
-  await tab(page, '日常交互')
+  await openSection(page, '规则', '日常交互')
+  await page.locator('.comparison').getByText('角色 · character:companion', { exact: true }).waitFor()
+  await button(page, '取消钉住').click()
   await button(page, '新增日常交互').click()
   const form = page.locator('.managed-view .studio-inspector')
   await form.getByLabel('标识', { exact: true }).fill(id)
@@ -89,7 +102,7 @@ try {
   page = await openEditor()
   assert.equal(await (await selectRole(page, 'character:player')).inputValue(), 'allow')
   phase = 'v1 binding'
-  await tab(page, '活动画布')
+  await openSection(page, '规则', '活动画布')
   const editor = page.locator('.activity-editor')
   await editor.locator('button.node').filter({ hasText: '先不拆' }).click()
   await editor.getByLabel('绑定操作', { exact: true }).selectOption(id + '@1')
@@ -99,7 +112,7 @@ try {
   const binding = { id, version: 1, mode: 'bind' }
   assert.deepEqual(before.choices.find(c => c.id === 'leave').operation, binding)
   phase = 'v1 trial'
-  const trial = await request(page, 'play', () => button(editor, '试玩活动').click())
+  const trial = await request(page, 'play', () => button(page, '活动推演').click())
   assert.equal(trial.checks.find(c => c.id === 'leave').available, true)
   const row = editor.locator('.check').filter({ hasText: '先不拆' })
   const resolved = await request(page, 'play', () => button(row, '从起点执行').click())
@@ -111,12 +124,15 @@ try {
   assert.deepEqual(port(upgraded).operation, binding)
   phase = 'v2 trial'
   const ready = await request(page, 'play', () => button(page, '活动推演').click())
+  await button(page.locator('.trial-banner'), '退出推演').waitFor()
   assert.equal(ready.currentChecks.find(c => c.id === 'leave').available, true)
   const end = await request(page, 'play', () => editor.locator('button.port[data-port="leave"]').click())
   assert.equal(end.phase, 'ended')
   phase = 'replay'
   const replay = await request(page, 'tests-run', () => button(editor, '存为自动化用例').click())
   assert.equal(replay.cases[0].status, 'passed')
+  await button(page.locator('.trial-banner'), '退出推演').click()
+  await page.locator('.trial-banner').waitFor({ state: 'detached' })
   phase = 'reopen'
   const exported = await runEditorCli(['export', root, join(temp, 'out')])
   const book = await runEditorCli(['operation-grants', exported.directory])
@@ -136,7 +152,8 @@ try {
     if (new URL(r.url()).pathname === '/frontend-api/v1/action' && r.method() === 'POST') clicks++
   })
   await client.goto(preview.url)
-  const leave = client.frameLocator('#activity-page').locator('#leave')
+  // 页面 HTML 先出现，等宿主绑定可用操作后再点击。
+  const leave = client.frameLocator('#activity-page').locator('#leave[data-activity-operation]:enabled')
   await leave.waitFor()
   const [action] = await Promise.all([
     client.waitForResponse(

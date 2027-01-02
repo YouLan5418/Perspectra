@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as contract from '@perspectra/host/editor/activity-references'
+import * as toolGuidance from '@perspectra/host/editor/operation-tool-guidance'
 import * as model from './operation-model.ts'
 import type { OperationGrantBook } from '../../../host/src/editor/operation-grants.ts'
 import {
@@ -8,6 +9,7 @@ import {
   bindingOptions,
   setBinding,
   setAvailability,
+  hasToolNameConflict,
   setTool,
   setToolText,
 } from './operation-model.ts'
@@ -201,6 +203,40 @@ describe('共享操作绑定', () => {
     setTool(action, '')
     setAvailability(action, '')
     expect(action).toEqual(original)
+  })
+  it('工具说明区分协议、活动或冻结候选、操作 ID 和模型工具名，并只提示草稿内已知冲突', () => {
+    expect(model.toolGuidance.auto).toContain('native_multi')
+    expect(model.toolGuidance.auto).toContain('legacy_single 和 batch_single')
+    expect(model.toolGuidance.auto).toContain('活动或冻结窗口')
+    expect(model.toolGuidance.interaction).toContain('不投影独立具名工具')
+    expect(model.toolGuidance.native).toContain('操作 ID 派生（冒号替换为下划线）')
+    expect(model.defaultToolGuidance).toContain('运行时默认策略')
+    expect(toolGuidance.operationToolName(search, { presentation: 'native' })).toBe('daily_search')
+    expect(toolGuidance.operationToolName(search, { presentation: 'auto' })).toBeUndefined()
+    expect(toolGuidance.operationToolName(search, { presentation: 'interaction', name: 'search_room' })).toBeUndefined()
+
+    const named: InteractionsDraft['interactions'][number] = {
+      id: search,
+      label: '搜查',
+      targetKind: 'self',
+      allowNpc: false,
+      responders: 'scene',
+      when: { kind: 'always' },
+      effects: [],
+      tool: { presentation: 'native', name: 'search_room' },
+    }
+    const other = { ...structuredClone(named), id: 'daily:inspect' }
+    expect(hasToolNameConflict([named, other], named)).toBe(true)
+    expect(hasToolNameConflict([named, { ...other, tool: { ...other.tool!, name: 'inspect_room' } }], named)).toBe(
+      false,
+    )
+    expect(hasToolNameConflict([named, { ...other, id: named.id }], named)).toBe(false)
+    expect(toolGuidance.operationToolGuidanceReport([named, other]).operations[0]).toMatchObject({
+      id: search,
+      modelToolName: 'search_room',
+      conflictsWith: [{ id: 'daily:inspect' }],
+    })
+    expect(toolGuidance.operationToolGuidanceReport([named, other]).conflictGuidance).toContain('本轮查询')
   })
 })
 

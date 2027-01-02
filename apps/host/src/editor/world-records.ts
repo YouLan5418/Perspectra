@@ -1,4 +1,5 @@
 import { actorTreeDescriptor } from '../official-pack-metadata.ts'
+import { placementKeys } from './item-placement.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync, rmSync } from 'node:fs'
 import {
@@ -15,6 +16,14 @@ import { validatePackCandidate } from '../pack-candidate.ts'
 import { presetReferences } from './presets.ts'
 import { interactionSource } from './interaction-compiler.ts'
 import { reflectionReferences } from './reflection.ts'
+import {
+  accessSource,
+  accessValue,
+  entityLocations,
+  parseEntityDocuments,
+  validateEntityDocuments,
+  type EntityDocument,
+} from './entity-structure.ts'
 import { EditConflict, manifest, manifestFile, packPath, readProject } from './project.ts'
 import {
   fields,
@@ -50,12 +59,21 @@ function value(row: Row, key: string) {
   const [parent, child] = key.split('.')
   return child ? (row[parent!] as Row | undefined)?.[child] : row[key]
 }
-function toRecord(kind: RecordKind, file: string, row: Row): WorldRecord {
+function toRecord(kind: RecordKind, file: string, row: Row, effectiveLocationId?: string): WorldRecord {
   const id = String(row[layouts[kind].id])
-  const values = Object.fromEntries(fields[kind].map(f => [f.key, value(row, f.key) ?? (f.many ? [] : '')])) as Values
+  const values = Object.fromEntries(
+    fields[kind].map(f => [f.key, value(row, f.key) ?? (f.many && f.key !== 'exits' ? [] : '')]),
+  ) as Values
   if (kind === 'character') {
     values.controllerClass = String(row.controllerClass)
     values.lifecycle = String(row.lifecycle ?? 'active')
+  } else if (kind === 'item') {
+    const parent = row.parent as Row | undefined
+    values.locationId = effectiveLocationId ?? (typeof row.locationId === 'string' ? row.locationId : '')
+    values.holderId = parent?.kind === 'character' ? String(parent.id) : ''
+    values.containerId = parent?.kind === 'entity' ? String(parent.id) : ''
+    values.access = accessValue(row.access)
+    values.templateId = String(row.templateId ?? '')
   }
   return { kind, file, id, name: String(row.displayName ?? row.name ?? id), values }
 }
@@ -76,8 +94,35 @@ export function worldRecords(source: string) {
   const root = realpathSync(source),
     m = manifest(root),
     records: WorldRecord[] = []
+  const characterDocuments = m.characterFiles.map(file => ({
+    file,
+    parsed: parseWorldPackCharactersSourceV3(read(root, file), file),
+  }))
+  const characters = characterDocuments.flatMap(({ parsed }) => parsed.characters)
+  const entityDocuments = m.entityFiles.map(file => ({ file, doc: read(root, file) }))
+  const parsedEntities = parseEntityDocuments(entityDocuments, characters)
+  const entityPlaces = entityLocations(parsedEntities, characters)
+  const templates = parsedEntities.flatMap(({ file, templates: entries }) =>
+    entries.map(template => ({
+      templateId: String(template.templateId),
+      kind: String(template.kind),
+      ...(template.name === undefined ? {} : { name: String(template.name) }),
+      ...(template.access === undefined ? {} : { access: template.access as { open: boolean; transparent: boolean } }),
+      file,
+    })),
+  )
   for (const kind of kinds) {
     const layout = layouts[kind]
+    if (kind === 'character') {
+      for (const { file, parsed } of characterDocuments)
+        for (const raw of parsed.characters) records.push(toRecord('character', file, raw as unknown as Row))
+      continue
+    }
+    if (kind === 'item') {
+      for (const { file, entities } of parsedEntities)
+        for (const raw of entities) records.push(toRecord('item', file, raw, entityPlaces.get(String(raw.entityId))))
+      continue
+    }
     for (const file of m[layout.files]) {
       const doc = read(root, file)
       layout.parse(doc, file)
@@ -95,6 +140,7 @@ export function worldRecords(source: string) {
     title: String(read(root, m.worldFile).title),
     enabledPlugins: Object.keys(m.plugins ?? {}),
     records,
+    templates,
     sceneMode: sceneManagementStatus(records),
     sceneBase: createHash('sha256')
       .update(
@@ -116,7 +162,9 @@ export function queryRecords(root: string, body: Record<string, unknown>) {
   const { records } = worldRecords(root),
     kind = recordKind(body.kind)
   if (body.operation === 'references') return referencesTo(records, kind, String(body.id))
-  return referenceCandidates(records, kind, String(body.field)).map(({ id, name }) => ({ id, name }))
+  return referenceCandidates(records, kind, String(body.field))
+    .filter(r => body.field !== 'exits' || r.id !== body.id)
+    .map(({ id, name }) => ({ id, name }))
 }
 function valuesObject(input: unknown): Values {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('字段必须是对象')
@@ -376,6 +424,27 @@ export function placeCharacter(source: string, body: Row) {
 export function setLocationOpeningActive(source: string, body: Row) {
   return editOpening(source, body, false)
 }
+type Placement = { locationId: string; holderId: string; containerId: string }
+function itemPlacement(record: WorldRecord | undefined): Placement {
+  return {
+    locationId: String(record?.values.locationId ?? ''),
+    holderId: String(record?.values.holderId ?? ''),
+    containerId: String(record?.values.containerId ?? ''),
+  }
+}
+function parentLocation(records: readonly WorldRecord[], placement: Placement): string {
+  if (placement.holderId)
+    return String(
+      records.find(record => record.kind === 'character' && record.id === placement.holderId)?.values
+        .initialLocationId ?? '',
+    )
+  if (placement.containerId)
+    return String(
+      records.find(record => record.kind === 'item' && record.id === placement.containerId)?.values.locationId ?? '',
+    )
+  return ''
+}
+
 function saveRecordLocked(root: string, body: Record<string, unknown>, pending?: PlayerEdit[]) {
   const kind = recordKind(body.kind),
     layout = layouts[kind]
@@ -406,24 +475,129 @@ function saveRecordLocked(root: string, body: Record<string, unknown>, pending?:
     const row = current
       ? rows.find(x => x[layout.id] === id)!
       : { [layout.id]: id, ...(kind === 'character' ? { controllerClass: 'scripted' } : {}) }
+    const updates = { ...values }
     const changes: { field: string; before: string | string[] | null; after: string | string[] }[] = []
-    for (const [key, next] of Object.entries(values)) {
+    for (const [key, next] of Object.entries(updates)) {
       const field = fields[kind].find(f => f.key === key)!
+      if (kind === 'location' && key === 'exits' && next === '') continue
       if (field.many ? !Array.isArray(next) || next.some(v => typeof v !== 'string') : typeof next !== 'string')
         throw new TypeError('请检查' + field.label)
-      if (!create && !Object.hasOwn(base!, key)) throw new TypeError('缺少编辑前的值：' + field.label)
+      if (kind === 'item' && key === 'access' && !field.choices?.includes(next as string))
+        throw new TypeError('容器状态无效：' + String(next))
+    }
+    let placementEdited = false
+    if (kind === 'item') {
+      const before = itemPlacement(current)
+      const basePlacement: Placement = create
+        ? { locationId: '', holderId: '', containerId: '' }
+        : {
+            locationId: String(base!.locationId ?? before.locationId),
+            holderId: String(base!.holderId ?? before.holderId),
+            containerId: String(base!.containerId ?? before.containerId),
+          }
+      const desired = { ...basePlacement }
+      if (!create) {
+        for (const key of placementKeys) {
+          if (!Object.hasOwn(values, key)) continue
+          if (!Object.hasOwn(base!, key) && values[key] !== before[key]) throw new TypeError('缺少编辑前的值：' + key)
+          if (!same(base![key], values[key])) desired[key] = String(values[key])
+        }
+        placementEdited = placementKeys.some(
+          key =>
+            Object.hasOwn(values, key) &&
+            (Object.hasOwn(base!, key) ? !same(base![key], values[key]) : values[key] !== before[key]),
+        )
+        if (
+          placementEdited &&
+          (!Object.hasOwn(base!, 'holderId') || !Object.hasOwn(base!, 'containerId')) &&
+          (before.holderId || before.containerId)
+        )
+          throw new EditConflict(id + '/placement', basePlacement, before, desired)
+      } else {
+        for (const key of placementKeys) desired[key] = String(values[key] ?? '')
+        placementEdited = true
+      }
+      if (placementEdited) {
+        if (desired.holderId && desired.containerId) {
+          const changedHolder = create || !same(basePlacement.holderId, desired.holderId)
+          const changedContainer = create || !same(basePlacement.containerId, desired.containerId)
+          if (changedHolder && !changedContainer) desired.containerId = ''
+          else if (changedContainer && !changedHolder) desired.holderId = ''
+          else throw new TypeError('物品不能同时由角色和容器保管')
+        }
+        const changedLocation = desired.locationId !== before.locationId
+        if (desired.holderId || desired.containerId) {
+          const expected = parentLocation(records, desired)
+          if (expected) {
+            if (changedLocation && desired.locationId !== expected)
+              throw new TypeError('物品地点必须与所选保管人或容器所在地点一致')
+            desired.locationId = expected
+          } else if (!desired.locationId) {
+            throw new TypeError('保管人没有开局地点时，请保留或选择物品的起始地点')
+          }
+        }
+        const availableLocations = new Set(
+          records.filter(record => record.kind === 'location').map(record => record.id),
+        )
+        if (!desired.locationId || !availableLocations.has(desired.locationId))
+          throw new TypeError('物品起始地点引用无效，请选择已有地点')
+        if (!create) {
+          for (const key of placementKeys) {
+            if (!same(before[key], basePlacement[key]) && !same(before[key], desired[key]))
+              throw new EditConflict(id + '/placement', basePlacement, before, desired)
+          }
+        }
+        for (const key of placementKeys) updates[key] = desired[key]
+      }
+    }
+    for (const [key, next] of Object.entries(updates)) {
+      const field = fields[kind].find(f => f.key === key)!
+      if (
+        !create &&
+        !Object.hasOwn(base!, key) &&
+        !(kind === 'item' && placementKeys.some(k => k === key) && same(current?.values[key] ?? '', next))
+      )
+        throw new TypeError('缺少编辑前的值：' + field.label)
       if (!create && same(base![key], next)) continue
       const now = current?.values[key] ?? null
-      if (!create && !same(now, base![key]) && !same(now, next))
-        throw new EditConflict(id + '/' + key, base![key], now, next)
+      if (kind !== 'item' || !placementKeys.some(k => k === key))
+        if (!create && !same(now, base![key]) && !same(now, next))
+          throw new EditConflict(id + '/' + key, base![key], now, next)
       if (same(now, next)) continue
       if (field.reference) {
         const allowed = new Set(referenceCandidates(records, kind, key).map(v => v.id))
         for (const ref of Array.isArray(next) ? next : next ? [next] : [])
           if (!allowed.has(ref)) throw new TypeError(field.label + '：不适用的引用 ' + ref)
       }
-      put(row, key, next)
+      if (kind === 'item' && key === 'access') {
+        const access = accessSource(String(next))
+        if (access) row.access = access
+        else delete row.access
+      } else if (kind !== 'item' || (key !== 'holderId' && key !== 'containerId')) put(row, key, next)
       changes.push({ field: key, before: now, after: next })
+    }
+    if (kind === 'item' && placementEdited) {
+      const placement = updates as Values & Placement
+      // The source may have omitted a location or retained a fallback from an earlier parent.
+      row.locationId = placement.locationId
+      if (placement.holderId) row.parent = { kind: 'character', id: placement.holderId }
+      else if (placement.containerId) row.parent = { kind: 'entity', id: placement.containerId }
+      else if ((row.parent as Row | undefined)?.kind === 'location')
+        row.parent = { kind: 'location', id: placement.locationId }
+      else delete row.parent
+    }
+    if (kind === 'character' && current?.values.initialLocationId && !row.initialLocationId) {
+      const held = records.filter(r => r.kind === 'item' && r.values.holderId === id)
+      for (const file of new Set(held.map(r => r.file))) {
+        const dependent = (read(root, file).entities as Row[]).find(r => {
+          const parent = r.parent as Row | undefined
+          return r.locationId === undefined && parent?.kind === 'character' && parent.id === id
+        })
+        if (dependent)
+          throw new TypeError(
+            '物品「' + (dependent.name ?? dependent.entityId) + '」依赖此角色的起始地点，请先更改物品归属。',
+          )
+      }
     }
     if (create) rows.push(row)
     if (kind === 'scene' && row.lifecycle === 'active') {
@@ -438,7 +612,21 @@ function saveRecordLocked(root: string, body: Record<string, unknown>, pending?:
       )
       if (other) throw new TypeError('角色已在另一个启用的场景中：' + other.name)
     }
-    layout.parse(doc, file)
+    if (kind === 'item') {
+      const allEntityDocuments: EntityDocument[] = m.entityFiles.map(entityFile => ({
+        file: entityFile,
+        doc: entityFile === file ? doc : read(root, entityFile),
+      }))
+      if (!existingFile) allEntityDocuments.push({ file, doc })
+      const allCharacters = records
+        .filter(r => r.kind === 'character')
+        .map(r => ({
+          characterId: r.id,
+          initialLocationId: String(r.values.initialLocationId || '') || null,
+        }))
+      const locations = new Set(records.filter(record => record.kind === 'location').map(record => record.id))
+      validateEntityDocuments(allEntityDocuments, allCharacters, locations, placementEdited ? id : undefined)
+    } else layout.parse(doc, file)
     if (kind === 'slot') {
       const changesToWrite = planPlayerSelection(root, records, file, doc, String(row.characterId), changes.length > 0)
       if (pending) pending.push(...changesToWrite)
@@ -454,7 +642,12 @@ function saveRecordLocked(root: string, body: Record<string, unknown>, pending?:
         throw err
       }
     }
-    const saved = toRecord(kind, file, row)
+    const saved = toRecord(
+      kind,
+      file,
+      row,
+      kind === 'item' ? String(placementEdited ? updates.locationId : current?.values.locationId) : undefined,
+    )
     const undo =
       body.withUndo === true && current
         ? {

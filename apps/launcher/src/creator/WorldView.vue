@@ -11,6 +11,7 @@ import {
 } from './format.ts'
 import { useCreatorStore } from './store.ts'
 import RuntimeCapabilities from './RuntimeCapabilities.vue'
+import { itemCustodyLabel } from './model.ts'
 
 const store = useCreatorStore()
 const recent = computed(() =>
@@ -75,14 +76,16 @@ const publicStatuses = computed(() => Object.entries(asRecord(store.world?.statu
         @click="store.selectEntity(entity.id, entity.name)"
       >
         <span class="cr-strong">{{ entity.name }}</span>
-        <span class="cr-muted">保管 {{ store.label(asRecord(entity.state).holderId as string) || '无人' }}</span>
+        <span class="cr-muted">归属 {{ itemCustodyLabel(entity.state, store.names) || '无人' }}</span>
         <span class="cr-muted"
           >有效地点 {{ store.label(entity.effectiveLocationId, 'locations') || '未知' }}（{{
             entity.locationBasis === 'holder'
               ? '随保管者'
-              : entity.locationBasis === 'entity'
-                ? '物品自身'
-                : '位置未知'
+              : entity.locationBasis === 'container'
+                ? '随容器'
+                : entity.locationBasis === 'entity'
+                  ? '物品自身'
+                  : '位置未知'
           }}）</span
         >
         <span class="cr-muted">#{{ entity.lastChangeSeq }}</span>

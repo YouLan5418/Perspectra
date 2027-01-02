@@ -123,6 +123,111 @@ export const point = (p: CasePoint) =>
 type Cast = { characters: readonly { id: string; name: string }[] }
 export const actor = (c: Cast, key: string) =>
   distinctName(c.characters, key) ?? (key === 'test-author' ? '作者视角' : key)
+
+type EntityParent = { kind: 'entity' | 'character' | 'location'; id: string }
+type AncestorChain = { ids: string[]; parts: string[]; complete: boolean }
+export type ObjectAncestorChange = {
+  frame: number
+  eventSeqs: number[]
+  entityId: string
+  label: string
+  before?: AncestorChain
+  after?: AncestorChain
+  kind: 'created' | 'changed' | 'removed'
+}
+export function objectAncestorHistory(c: TestBook['candidates'], trace: RunTrace | undefined) {
+  if (!trace) return
+  const parents = new Map<string, EntityParent>()
+  const labels = new Map<string, string>()
+  for (const record of [...(c.items ?? []), ...(c.characters ?? []), ...(c.locations ?? [])])
+    labels.set(record.id, record.name)
+  const label = (id: string) => {
+    const name = labels.get(id)
+    return name && name !== id ? name + '（' + id + '）' : id
+  }
+  const chain = (id: string, source: ReadonlyMap<string, EntityParent>): AncestorChain | undefined => {
+    if (!source.has(id)) return
+    const ids = [id]
+    const parts = [label(id)]
+    const seen = new Set([id])
+    let parent = source.get(id)
+    while (parent) {
+      ids.push(parent.id)
+      parts.push(label(parent.id))
+      if (parent.kind !== 'entity') return { ids, parts, complete: true }
+      if (seen.has(parent.id)) return { ids, parts, complete: false }
+      seen.add(parent.id)
+      parent = source.get(parent.id)
+      if (!parent) return { ids, parts, complete: false }
+    }
+    return { ids, parts, complete: false }
+  }
+  const objectParent = (value: unknown): EntityParent | undefined => {
+    const parent = configObject(value)
+    return (parent.kind === 'entity' || parent.kind === 'character' || parent.kind === 'location') &&
+      typeof parent.id === 'string' &&
+      parent.id
+      ? { kind: parent.kind, id: parent.id }
+      : undefined
+  }
+  const equal = (left: AncestorChain | undefined, right: AncestorChain | undefined) =>
+    JSON.stringify(left) === JSON.stringify(right)
+  const changes: ObjectAncestorChange[] = []
+  for (const frame of trace.frames) {
+    const before = new Map(parents)
+    const touched: { entityId: string; seq: number; eventType: string }[] = []
+    const createdThisFrame = new Set<string>()
+    for (const event of frame.events) {
+      if (event.detail.availability !== 'captured') continue
+      const data = configObject(event.detail.value)
+      if (typeof data.entityId !== 'string' || !data.entityId) continue
+      if (event.eventType === 'entity.created') {
+        const parent = objectParent(data.parent)
+        if (!parent) continue
+        if (typeof data.name === 'string' && data.name) labels.set(data.entityId, data.name)
+        parents.set(data.entityId, parent)
+        createdThisFrame.add(data.entityId)
+        touched.push({ entityId: data.entityId, seq: event.seq, eventType: event.eventType })
+      } else if (event.eventType === 'entity.reparented') {
+        const from = objectParent(data.fromParent)
+        const to = objectParent(data.toParent)
+        if (!to) continue
+        if (!createdThisFrame.has(data.entityId) && from && !touched.some(row => row.entityId === data.entityId))
+          before.set(data.entityId, from)
+        parents.set(data.entityId, to)
+        touched.push({ entityId: data.entityId, seq: event.seq, eventType: event.eventType })
+      } else if (event.eventType === 'entity.removed') {
+        if (!createdThisFrame.has(data.entityId) && !touched.some(row => row.entityId === data.entityId)) {
+          const from = objectParent(data.fromParent)
+          if (from) before.set(data.entityId, from)
+        }
+        parents.delete(data.entityId)
+        touched.push({ entityId: data.entityId, seq: event.seq, eventType: event.eventType })
+      }
+    }
+    if (!touched.length) continue
+    const ids = new Set([...before.keys(), ...parents.keys()])
+    for (const entityId of ids) {
+      const prior = chain(entityId, before)
+      const next = chain(entityId, parents)
+      if (equal(prior, next)) continue
+      const eventSeqs = touched
+        .filter(event => [entityId, ...(prior?.ids ?? []), ...(next?.ids ?? [])].includes(event.entityId))
+        .map(event => event.seq)
+      if (!eventSeqs.length) continue
+      changes.push({
+        frame: frame.frame,
+        eventSeqs,
+        entityId,
+        label: label(entityId),
+        ...(prior ? { before: prior } : {}),
+        ...(next ? { after: next } : {}),
+        kind: !prior ? 'created' : !next ? 'removed' : 'changed',
+      })
+    }
+  }
+  return { baseline: trace.fromSnapshot ? ('snapshot' as const) : ('trace' as const), changes }
+}
 // Labels are presentation-only and come from the saved graph. A trace's
 // structured reference, including its activation, is always left intact.
 export type FrameActivityNames = ReadonlyArray<{

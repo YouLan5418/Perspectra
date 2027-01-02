@@ -26,7 +26,10 @@ const locations = computed(() => props.book.records.filter(r => r.kind === 'loca
 const cast = computed(() => openingCast(props.book.records))
 const actors = computed(() => props.book.records.filter(r => r.kind === 'character'))
 const people = (id: string) => actors.value.filter(r => r.values.initialLocationId === id)
-const items = (id: string) => props.book.records.filter(r => r.kind === 'item' && r.values.locationId === id)
+const items = (id: string) =>
+  props.book.records.filter(
+    r => r.kind === 'item' && r.values.locationId === id && !r.values.holderId && !r.values.containerId,
+  )
 const rooms = computed(() => openScenesByLocation(props.book.records))
 const active = (id: string) => rooms.value.get(id)?.some(s => s.values.lifecycle === 'active') ?? false
 const managed = computed(() => props.book.sceneMode === 'managed')
@@ -309,7 +312,7 @@ defineExpose({ flush, dirty, newPlace, selected, focus: (id: string) => select(i
           <div v-for="l in locks.filter(l => l.toLocationId === p.id)" :key="l.id" :title="l.rejectMessage">
             <LockKeyhole />{{ l.id }}
           </div>
-          <small>角色 {{ people(p.id).length }}　物品 {{ items(p.id).length }}</small>
+          <small>角色 {{ people(p.id).length }}　直接放置 {{ items(p.id).length }}</small>
         </article>
       </CanvasViewport>
     </section>
@@ -353,7 +356,11 @@ defineExpose({ flush, dirty, newPlace, selected, focus: (id: string) => select(i
         @open="id => emit('open', 'scene', id)"
         @create="emit('createScene', selected.id)"
       />
-      <p>拖动地点只改变布局。地图无需绘制道路。通行限制可在「日常交互」配置，能否移动以当次候选和实际裁定为准。</p>
+      <button type="button" @click="emit('open', 'location', selected.id)">
+        地点出口 ·
+        {{ Array.isArray(selected.values.exits) ? '指定 ' + selected.values.exits.length + ' 处' : '不限制' }}
+      </button>
+      <p>拖动地点只改变布局。出口按方向设置，「日常交互」可另设通行条件，实际移动仍以当次裁定为准。</p>
       <p>
         首访剧情可在活动中选「位于{{
           selected.name

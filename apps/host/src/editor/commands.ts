@@ -1,7 +1,8 @@
 import { actorTreeBook, saveActorTrees } from './actor-tree.ts'
 import { withEditorStateDefinitions } from './rule-source.ts'
-import { stateReferences } from './state-references.ts'
+import { componentReferences, stateReferences } from './state-references.ts'
 import { operationGrantBook, saveOperationGrants } from './operation-grants.ts'
+import { operationToolGuidanceReport } from './operation-tool-guidance.ts'
 import { queryCapabilities } from './capabilities.ts'
 import { pluginConfigBook, savePluginConfig } from './plugin-config.ts'
 import { authorScriptSource } from './rule-source.ts'
@@ -10,6 +11,9 @@ import { scanEffectivePackFlow } from './pack-flow.ts'
 import { readHandActivity, readRulingScript, saveRulingScript, assistRulingScript } from './adjudication-files.ts'
 import { activityReferences } from './activity-references.ts'
 import { itemUses } from './item-uses.ts'
+import { previewPlacement } from './item-placement-preview.ts'
+import { previewExits } from './location-exits.ts'
+import { saveItemTemplate } from './item-template.ts'
 import {
   interactionScript,
   interactionsDraft,
@@ -92,10 +96,14 @@ async function dispatchEditorCommand(
   switch (body.operation) {
     case 'operation-grants':
       return operationGrantBook(root)
+    case 'operation-tool-guidance':
+      return operationToolGuidanceReport((await operationGrantBook(root)).operations)
     case 'operation-grants-save':
       return saveOperationGrants(root, body, signal)
     case 'capabilities':
-      return queryCapabilities(root, body.id)
+      return queryCapabilities(root, body.id, {
+        includeGameplayDeclarations: body.includeGameplayDeclarations === true,
+      })
     case 'tests-book':
       return testsBook(root)
     case 'tests-save':
@@ -288,6 +296,7 @@ async function dispatchEditorCommand(
     case 'event-references':
       return eventReferences(root, body.kind, body.id)
     case 'state-references':
+      if (body.kind === 'entity' || body.kind === 'location') return componentReferences(root, body)
       return stateReferences(root, body)
     case 'rule-references':
       if (body.kind === 'world')
@@ -323,6 +332,12 @@ async function dispatchEditorCommand(
       return scanEffectivePackFlow(root)
     case 'records':
       return { ...worldRecords(root), fields }
+    case 'item-placement':
+      return previewPlacement(worldRecords(root), body)
+    case 'location-exits':
+      return previewExits(worldRecords(root).records, body)
+    case 'item-template-save':
+      return saveItemTemplate(root, body)
     case 'candidates':
     case 'references':
       return queryRecords(root, body)

@@ -97,7 +97,7 @@ onMounted(reload)
       <template v-else>
         <p v-if="cards.enabled">缺少 {{ cards.file }}。选择对手后可补建这份配置。</p>
         <p>选择两名非玩家角色作为首批对手。开局时对手需要与玩家同场。密封竞价仅支持两名对手。</p>
-        <p v-if="opponents.length < 2">请先在「角色与认知」中创建至少两名非玩家角色。</p>
+        <p v-if="opponents.length < 2">请先在「角色」中创建至少两名非玩家角色。</p>
         <div class="row">
           <label v-for="actor in opponents" :key="actor.id">
             <input

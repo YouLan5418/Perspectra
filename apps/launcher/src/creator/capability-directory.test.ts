@@ -78,7 +78,57 @@ it('shows the activity, provider, version, dependency and host-assigned route wi
   const details = html.slice(html.indexOf('<article'))
   expect(html).toContain('仅供检查')
   for (const text of ['活动操作', '游园会', '节庆', '1.1.0', '骰子', '打开插件配置']) expect(details).toContain(text)
-  expect(calls).toEqual([{ operation: 'capabilities', workspace: 'current' }])
+  expect(calls).toEqual([{ operation: 'capabilities', includeGameplayDeclarations: true, workspace: 'current' }])
+})
+
+it('shows only the Gameplay declaration projection supplied by the host', async () => {
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      ...book,
+      gameplayModules: [
+        {
+          id: 'module:garden',
+          version: '2',
+          sourceId: 'plugin:garden-rules',
+          requiredServices: ['status'],
+          components: [
+            {
+              key: 'soil-moisture',
+              label: '土壤湿度',
+              scope: 'entity',
+              type: 'number',
+              templateIds: ['template:planter'],
+              alwaysKnown: false,
+              playerTruth: true,
+            },
+          ],
+          timeHooks: [{ id: 'onTimeElapsed', title: '时间推进与到期处理' }],
+          physicalEffects: {
+            characters: [],
+            entities: ['entity:planter-1'],
+            containers: ['entity:planter-1'],
+            createTemplates: ['template:planter'],
+            removeEntities: [],
+            removeTemplates: [],
+          },
+        },
+      ],
+    }),
+  )
+  const html = await renderDirectory()
+  for (const value of [
+    'Gameplay 模块声明 · 1',
+    'module:garden',
+    '土壤湿度',
+    '适用模板：template:planter',
+    '始终知情声明（alwaysKnown）否',
+    '玩家前端可读真值 是',
+    'entity:planter-1',
+    '可按这些模板创建对象 template:planter',
+    '时间推进与到期处理',
+    'status',
+  ])
+    expect(html).toContain(value)
 })
 
 it('narrows by source, kind and activity, with no editor links for drafts or arbitrary plugin destinations', async () => {

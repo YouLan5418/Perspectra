@@ -308,6 +308,39 @@ function moduleReferences(
 type Review = { source: string; reason: string; path?: string; documentId?: string }
 export type StateReferenceReport = Awaited<ReturnType<typeof stateReferences>>
 
+/** Component declarations constrain targets. They do not enumerate script reads or current component values. */
+export async function componentReferences(root: string, body: Record<string, unknown>) {
+  const { kind, id } = body
+  if (typeof id !== 'string' || !id || (kind !== 'entity' && kind !== 'location') || body.action !== undefined)
+    throw new TypeError('请指定组件作用域与键，组件引用仅支持查询')
+  const { pack, gameplayModules } = await capabilityContent(root)
+  const matches = gameplayModules.flatMap(module =>
+    module.components.filter(c => c.scope === kind && c.key === id).map(component => ({ module, component })),
+  )
+  if (!matches.length) throw new TypeError('当前工程未声明这项组件：' + id)
+  const references = matches.map(({ module, component }) => {
+    const targets =
+      kind === 'location'
+        ? pack.content.locations
+            .filter(r => component.locationIds === undefined || component.locationIds.includes(r.locationId))
+            .map(r => ({ id: r.locationId, name: r.name }))
+        : pack.content.entities
+            .filter(
+              r =>
+                (component.entityIds === undefined || component.entityIds.includes(r.entityId)) &&
+                (component.templateIds === undefined ||
+                  (typeof r.templateId === 'string' && component.templateIds.includes(r.templateId))),
+            )
+            .map(r => ({
+              id: r.entityId,
+              name: r.name ?? r.entityId,
+              ...(r.templateId && { templateId: r.templateId }),
+            }))
+    return { moduleId: module.id, sourceId: module.sourceId, component, targets }
+  })
+  return { kind, id, staticOnly: true, references }
+}
+
 // Load the mounted declaration set only once per authoring query. Broken projects must still
 // show references in the draft. Mark the missing analysis explicitly instead of declaring no uses.
 async function selectedStatuses(root: string, review: Review[]) {

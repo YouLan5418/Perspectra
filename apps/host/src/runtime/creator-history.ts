@@ -1,7 +1,58 @@
-import type { StoredWorldEvent, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
+import type { RulebookEvent, StoredWorldEvent, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { CreatorScope } from './creator-records.ts'
-import { currentEntityState, type EntityState } from '@perspectra/core/kernel'
+import { worldFactOverlay, type EntityState } from '@perspectra/core/kernel'
 import type { WorldStore } from '@perspectra/core/store'
+
+export type InspectedEntityState = EntityState & {
+  ancestorEntityIds?: string[]
+  effectiveHolderId?: string | null
+  effectiveLocationId?: string | null
+}
+
+export function inspectedEntityState(
+  facts: Pick<ReturnType<typeof worldFactOverlay>, 'object' | 'effectiveCustody'>,
+  entityId: string,
+): InspectedEntityState | null {
+  const object = facts.object(entityId)
+  if (!object) return null
+  const { kind, holderId, locationId, access, templateId } = object
+  const custody = facts.effectiveCustody(entityId)
+  return {
+    entityId,
+    kind,
+    holderId,
+    locationId,
+    ...(templateId && { templateId }),
+    ...(access && { access: { ...access } }),
+    ...(custody?.depth && {
+      ancestorEntityIds: [...custody.ancestorEntityIds],
+      effectiveHolderId: custody.holderId,
+      effectiveLocationId: custody.locationId,
+    }),
+  }
+}
+
+/** Replay all parents, even when the caller filters to a single child or to a later page. */
+export function entityHistoryReader(id: string) {
+  const facts = worldFactOverlay([])
+  let current: InspectedEntityState | null = null
+  return (event: RulebookEvent) => {
+    const data = object(event.data)
+    const before = current
+    const followsHolder =
+      event.eventType === 'character.moved' &&
+      typeof data.characterId === 'string' &&
+      data.characterId === (before?.effectiveHolderId ?? before?.holderId)
+    const related =
+      event.eventType.startsWith('entity.') &&
+      typeof data.entityId === 'string' &&
+      (data.entityId === id || before?.ancestorEntityIds?.includes(data.entityId))
+    facts.step(event)
+    if (!related && !followsHolder) return null
+    current = inspectedEntityState(facts, id)
+    return { before, after: current, followsHolder }
+  }
+}
 
 export interface CreatorHistoryQuery {
   afterSeq?: number
@@ -35,7 +86,11 @@ export interface CreatorHistoryItem {
     hook: string | null
     rule: string | null
   }
-  entityChange: { before: EntityState | null; after: EntityState | null; followsHolder: boolean } | null
+  entityChange: {
+    before: InspectedEntityState | null
+    after: InspectedEntityState | null
+    followsHolder: boolean
+  } | null
 }
 export interface CreatorHistorySnapshot {
   scope?: CreatorScope
@@ -188,8 +243,7 @@ export function creatorHistory(
       observations.set(value.actionId, list)
     }
   }
-  let entityState: EntityState | undefined
-  const entityEvents: StoredWorldEvent[] = []
+  const readChange = query.entityId === undefined ? undefined : entityHistoryReader(query.entityId)
   const matches: CreatorHistoryItem[] = []
   let roster: Roster | undefined
   const locations = new Map<string, string>()
@@ -215,17 +269,7 @@ export function creatorHistory(
           roster = { ids: new Set(change.value.filter((id): id is string => typeof id === 'string')), seq: event.seq }
       }
     }
-    const before = entityState ?? null
-    const directEntity =
-      query.entityId !== undefined && data.entityId === query.entityId && event.eventType.startsWith('entity.')
-    const followsHolder =
-      query.entityId !== undefined &&
-      event.eventType === 'character.moved' &&
-      data.characterId === entityState?.holderId
-    if (directEntity) {
-      entityEvents.push(event)
-      entityState = currentEntityState(entityEvents, query.entityId!)
-    }
+    const entityChange = readChange?.(event) ?? null
     if ((query.eventSeq !== undefined && event.seq !== query.eventSeq) || event.seq <= (query.afterSeq ?? 0)) continue
     const transaction = byTransaction.get(event.transactionId)!
     let resolved =
@@ -265,8 +309,7 @@ export function creatorHistory(
         })
       : actionObservers
     const actorId = typeof actor === 'string' ? actor : typeof action?.actorId === 'string' ? action.actorId : null
-    if (query.entityId !== undefined && !directEntity && !followsHolder && !referencesEntity(action, query.entityId))
-      continue
+    if (query.entityId !== undefined && !entityChange && !referencesEntity(action, query.entityId)) continue
     if (query.characterId !== undefined && actorId !== query.characterId && value.observerId !== query.characterId)
       continue
     if (query.eventType !== undefined && event.eventType !== query.eventType) continue
@@ -299,7 +342,7 @@ export function creatorHistory(
       relatedSeqs: [
         ...new Set([...(resolved ? [resolved.seq] : []), ...observationEvents.map(observation => observation.seq)]),
       ],
-      entityChange: directEntity || followsHolder ? { before, after: entityState ?? null, followsHolder } : null,
+      entityChange,
     })
   }
   const items = matches.slice(0, limit),
@@ -315,7 +358,7 @@ export function creatorHistory(
     limitations: [
       '历史来自已提交事件；模型提案、思考和未提交尝试通过 creator-records 查看。',
       '受众来自实际 observation.upsert；空数组不证明无人知情。',
-      'entityChange 只重建保管和地点；随携带者移动不表示物品独立转移。',
+      'entityChange 重建保管、容器与地点。随容器或携带者移动不表示物品独立转移。',
       '事件提供逻辑 tick 和序号，不补造未记录的墙钟时间。',
     ],
   }

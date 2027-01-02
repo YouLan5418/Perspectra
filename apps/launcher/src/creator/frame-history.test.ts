@@ -3,6 +3,7 @@ import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import type { CaseState, RunEntry, RunTrace, RunReport } from '@perspectra/sdk/debug'
 import type { TestBook } from './scenario-model.ts'
+import { objectAncestorHistory } from './frame-model.ts'
 import FrameTimeline from './FrameTimeline.vue'
 
 const main = { branch: 'main', stepId: 'pass' }
@@ -68,11 +69,11 @@ const report = (id = 'r1') =>
       { route: side.branch, status: 'failed', checks: [check, { ...check, step: main }] },
     ],
   }) as unknown as RunReport
-function render(trace = run(), role = 'test-author', result = report()) {
+function render(trace = run(), role = 'test-author', result = report(), candidates = c) {
   return renderToString(
     createSSRApp(FrameTimeline, {
       trace,
-      c,
+      c: candidates,
       report: result,
       evaluation: undefined,
       allowMark: false,
@@ -118,6 +119,120 @@ it('renders a bounded final page without fabricating extra frames for draws or c
   expect(rows.at(-1)).toBe(1049)
   expect(card(html, 1049)).not.toContain('data-frame=')
   expect(html).toContain('aria-label="较早一页"')
+})
+
+it('renders actual entity ancestor changes and every descendant affected by a container move', async () => {
+  const candidates = {
+    ...c,
+    locations: [{ id: 'room', name: '房间' }],
+    items: [
+      { id: 'box', name: '木盒' },
+      { id: 'pouch', name: '布袋' },
+      { id: 'key', name: '铜钥匙' },
+    ],
+  } as unknown as TestBook['candidates']
+  const trace = run([{ index: 1, kind: 'commit', frame: 2 } as RunEntry])
+  trace.frames = [
+    {
+      ...frame,
+      frame: 1,
+      events: [
+        {
+          seq: 1,
+          eventType: 'entity.created',
+          detail: capture({ entityId: 'box', parent: { kind: 'location', id: 'room' } }),
+        },
+        {
+          seq: 2,
+          eventType: 'entity.created',
+          detail: capture({ entityId: 'pouch', parent: { kind: 'entity', id: 'box' } }),
+        },
+        {
+          seq: 3,
+          eventType: 'entity.created',
+          detail: capture({ entityId: 'key', parent: { kind: 'entity', id: 'pouch' } }),
+        },
+      ],
+    },
+    {
+      ...frame,
+      frame: 2,
+      events: [
+        {
+          seq: 4,
+          eventType: 'entity.reparented',
+          detail: capture({
+            entityId: 'box',
+            fromParent: { kind: 'location', id: 'room' },
+            toParent: { kind: 'character', id: 'mei' },
+            characterId: 'mei',
+          }),
+        },
+        {
+          seq: 5,
+          eventType: 'entity.reparented',
+          detail: { availability: 'redacted', reason: '不展示' },
+        },
+      ],
+    },
+  ] as unknown as RunTrace['frames']
+  const history = objectAncestorHistory(candidates, trace)
+  expect(
+    history?.changes
+      .filter(row => row.frame === 2)
+      .map(row => [row.entityId, row.before?.parts, row.after?.parts, row.eventSeqs]),
+  ).toEqual([
+    ['box', ['木盒（box）', '房间（room）'], ['木盒（box）', '梅（mei）'], [4]],
+    ['pouch', ['布袋（pouch）', '木盒（box）', '房间（room）'], ['布袋（pouch）', '木盒（box）', '梅（mei）'], [4]],
+    [
+      'key',
+      ['铜钥匙（key）', '布袋（pouch）', '木盒（box）', '房间（room）'],
+      ['铜钥匙（key）', '布袋（pouch）', '木盒（box）', '梅（mei）'],
+      [4],
+    ],
+  ])
+  const html = await render(trace, 'test-author', report(), candidates)
+  expect(html).toContain('对象祖先链历史 · 3')
+  expect(html).toContain('铜钥匙（key） › 布袋（pouch） › 木盒（box） › 梅（mei）')
+  expect(await render(trace, 'mei', report(), candidates)).not.toContain('对象祖先链历史')
+})
+
+it('marks snapshot ancestry before the first observed move as incomplete', async () => {
+  const candidates = {
+    ...c,
+    locations: [{ id: 'room', name: '房间' }],
+    items: [{ id: 'box', name: '木盒' }],
+  } as unknown as TestBook['candidates']
+  const trace = run([{ index: 1, kind: 'commit', frame: 1 } as RunEntry])
+  trace.fromSnapshot = {
+    id: 'snapshot-1',
+    digest: 'digest',
+    producerEngineDigest: 'engine',
+    prefixDigest: 'prefix',
+    format: 'snapshot/v1',
+  }
+  trace.base = { instance: 'instance-1', branch: 'main', generation: 1, revision: 0, headSeq: 2, headHash: 'hash' }
+  trace.frames[0]!.events = [
+    {
+      seq: 3,
+      eventType: 'entity.reparented',
+      detail: capture({
+        entityId: 'box',
+        fromParent: { kind: 'entity', id: 'unseen-container' },
+        toParent: { kind: 'location', id: 'room' },
+        characterId: 'mei',
+      }),
+    },
+  ] as unknown as RunTrace['frames'][number]['events']
+  const history = objectAncestorHistory(candidates, trace)
+  expect(history?.baseline).toBe('snapshot')
+  expect(history?.changes[0]?.before).toEqual({
+    ids: ['box', 'unseen-container'],
+    parts: ['木盒（box）', 'unseen-container'],
+    complete: false,
+  })
+  expect(history?.changes[0]?.after?.complete).toBe(true)
+  expect(await render(trace, 'test-author', report(), candidates)).toContain('快照起点及对象位置不在事件流中')
 })
 
 it('resolves state assertions from their captured reference even at a round with no change entry', async () => {

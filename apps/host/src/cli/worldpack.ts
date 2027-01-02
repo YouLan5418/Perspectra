@@ -147,6 +147,7 @@ try {
   } else if (args[0] === 'editor') {
     const { runEditorCli } = await import('../editor/cli.ts')
     const result = await runEditorCli(args.slice(1), settings)
+    if (args[1] === 'upgrade-check' && (result as { compatible?: boolean }).compatible === false) process.exitCode = 2
     if (args[1] === 'capability-report' || args[1] === 'capability-check') {
       const report = result as { status?: string; missing?: string[]; issues?: string[] }
       if (report.status === 'incompatible' || report.missing?.length || report.issues?.length) process.exitCode = 2

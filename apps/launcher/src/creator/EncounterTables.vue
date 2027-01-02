@@ -245,7 +245,7 @@ defineExpose({
               <button @click="r.conditions!.splice(j, 1)">移除条件</button>
             </div>
             <button :disabled="!vars.length" @click="addCondition(r)">添加变量条件</button>
-            <p v-if="!vars.length">可在「变量与世界事件」定义公开变量，再回来添加条件。</p>
+            <p v-if="!vars.length">可在「规则 → 世界变量」定义公开变量，再回来添加条件。</p>
             <label>玩家看到的描述<textarea v-model="r.text" rows="2"></textarea></label>
             <div class="line">
               <label

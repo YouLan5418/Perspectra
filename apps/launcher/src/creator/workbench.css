@@ -142,8 +142,8 @@
 }
 .studio-brand {display:flex;gap: 8px;align-items:center; font-size:14px;}
 .studio-brand .lucide {color:var(--accent);}
-.studio-top > .line:first-child { flex: 1 1 0; }
-.studio-top .top-actions {flex:1 1 0; justify-content: flex-end;}
+.studio-top > .line:first-child { flex: 1 1 auto; }
+.studio-top .top-actions {flex:0 0 auto; justify-content: flex-end;}
 .studio-top .play-controls {gap: 3px;}
 .workbook .studio-top button:not(.port) {min-height:30px;}
 .workbook .studio-top button[aria-label]:not(.port,.primary):not(:hover) {
@@ -180,6 +180,85 @@
   min-height: 0;
   flex: 1;
   position: relative;
+}
+.studio-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  container-type: inline-size;
+}
+.domain-rail {
+  flex: 0 0 var(--rail-size, 54px);
+  display: flex;
+  flex-direction: column;
+  padding: 6px 4px;
+  gap: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  background: var(--bar);
+  border-right: 1px solid var(--gutter);
+  user-select: none;
+}
+.workbook .domain-rail button:not(.port) {
+  display: grid;
+  place-items: center;
+  gap: 5px;
+  padding: 8px 2px !important;
+  background: transparent !important;
+  border: none !important;
+  font-size: 12px;
+  color: var(--work-muted) !important;
+}
+.workbook .domain-rail button:last-child { margin-top: auto; }
+.workbook .domain-rail button > .lucide { margin: 0; width: 18px; height: 18px; }
+.workbook .domain-rail button[aria-current='page']:not(.port) {
+  color: #acd6ff !important;
+  background: #273f56 !important;
+  box-shadow: inset 2px 0 var(--accent) !important;
+  font-weight: 600;
+}
+.trial-banner {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  background: #57381b;
+  border-bottom: 1px solid #a87338;
+  color: #ffe2b4;
+  padding: 4px 10px;
+  flex: none;
+}
+.trial-banner :is(button,strong) { flex-shrink: 0; }
+.workbook .trial-banner button:not(.port) {
+  background: #825024 !important;
+  border-color: #ce9e5c !important;
+}
+.aggregate {
+  container-type: inline-size;
+  padding: clamp(12px, 2vw, 28px);
+}
+.aggregate header, .aggregate .filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.aggregate h1 { margin: 0 auto 0 0; font-size: 20px; }
+.aggregate p { color: var(--work-muted); overflow-wrap: anywhere; }
+.aggregate .filters { margin: 18px 0 12px; }
+.aggregate .filters input { flex: 1 1 155px; }
+.aggregate .filters select { width: auto; }
+.studio-main > .object-context { border-left: 1px solid var(--work-line); }
+@container (max-width: 625px) {
+  .studio-main > .inspector-splitter { display: none; }
+  .studio-main > .object-context {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(340px, 100%);
+    z-index: 5;
+  }
 }
 .studio-viewport,
 .outliner,
@@ -223,7 +302,7 @@
   width: auto;
   max-width: 200px;
 }
-.workbook :is(.subviews, .tree) button:not(.port):not([aria-current='page'], [aria-pressed='true']):not(:hover) {
+.workbook .tree button:not(.port):not([aria-current='page'], [aria-pressed='true']):not(:hover) {
   background: transparent !important;
   border-color: transparent !important;
 }
@@ -256,15 +335,17 @@
 .workbook .tree .tree-heading {flex:1;min-width:0;gap:6px;text-align:left;font-weight:600;}
 .workbook .tree .tree-heading .lucide {margin:0;color:var(--work-muted);}
 .tree .tree-heading[aria-expanded=false] .tree-arrow {transform:rotate(-90deg);}
-.tree small {font-weight:400; font-variant-numeric:tabular-nums;}
+.tree small {font-weight:400; font-variant-numeric:tabular-nums; white-space:nowrap;}
 .tree-heading small {margin-left:auto;}
 .empty-branch {display:block;padding:5px 12px 5px 46px;}
 .tree p {padding:10px;color:var(--work-muted);}
 .workbook .tree .tree-entry:not(.port) {
   display:flex;align-items:center;justify-content:space-between; width:100%;
   text-align:left; border-radius:0!important; border:0!important;
-  padding:4px 12px 4px 47px!important;gap:6px; min-height:28px;
+  padding:5px 10px 5px 25px!important;gap:5px; min-height:30px;
 }
+.tree-entry small {font-size:11px}
+.tree-entry small.warning .lucide {margin-right:3px;width:13px;height:13px}
 .workbook .tree .tree-entry[aria-current='page']:not(.port) { background:var(--selection)!important; }
 .workbook .tree .tree-entry[aria-current='page'] small {color:#e4f1ff!important;}
 .workbook .tree button:focus-visible,.workbook .studio-tabs button:focus-visible{outline-offset:-2px;}
@@ -626,25 +707,22 @@
 .workbook .dim {
   opacity: 0.32;
 }
-@media (max-width: 1220px) {
-  .workbook .studio-viewport > .studio-tabs button:not(.port) {padding-inline:8px!important}
-}
 @media (max-width: 1080px) {
   .studio-top .top-actions {flex:0 0 auto;}
   .studio-top {gap:8px;}
   .workbook .studio-top button:not(.port){padding-inline:6px!important;}
-  .studio-viewport>.studio-tabs,.studio-viewport>.subviews {flex-wrap:wrap;}
 }
 @media (max-width:900px) {
+  .studio-split { --rail-size: 46px; }
   .outliner {
     position: absolute;
-    inset: 0 auto 0 0;
-    width: 218px;
+    inset: 0 auto 0 var(--rail-size);
+    width: min(250px, calc(100% - var(--rail-size)));
     z-index: 6;
     border-right: 1px solid var(--work-line);
   }
   .studio-top { flex-wrap:wrap; }
-  .studio-top > .line:first-child {flex:1 0 auto;}
+  .studio-top > .line:first-child {flex:1 1 auto;}
   .studio-top .project {
     max-width: 130px;
   }
@@ -653,7 +731,9 @@
   }
 }
 @media (max-width: 700px) {
-  .canvas-layout,.studio-content.records {
+  .studio-top .line { flex-wrap:wrap; }
+  .workbook .studio-top .top-actions {flex:1 1 auto;}
+  .canvas-layout {
     flex-direction: column;
     overflow: auto;
   }
@@ -663,13 +743,24 @@
   .workbook .studio-inspector {
     flex: 1 0 245px;
   }
-  .records > .inspector {flex: 0 0 auto;overflow:visible;}
-  .records > .studio-inspector {flex: 0 0 auto;}
   .studio-status small {
     display: none;
   }
   .studio-top .project {
     max-width: 88px;
+  }
+}
+@media (max-width: 520px) {
+  .studio-top > .line:first-child {flex: 1 1 100%;}
+  .studio-top, .studio-top .line {gap: 3px;}
+  .workbook .studio-top button:not(.port) {padding-inline: 4px !important;}
+  /* 保留完整的无障碍名称和快捷搜索文本。 */
+  .studio-top .action-tail {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 .workbook .studio-inspector h3:first-child {

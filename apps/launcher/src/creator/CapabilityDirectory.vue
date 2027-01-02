@@ -28,6 +28,7 @@ const {
   activities,
   provider,
   details,
+  gameplayModules,
   reason,
   destination,
   destinationId,
@@ -59,6 +60,58 @@ onBeforeUnmount(cancel)
     </div>
     <template v-if="book">
       <p v-for="warning in book.warnings" :key="warning" role="alert">{{ warning }}</p>
+      <details v-if="gameplayModules.length" class="gameplay">
+        <summary>Gameplay 模块声明 · {{ gameplayModules.length }}</summary>
+        <article v-for="module in gameplayModules" :key="module.id">
+          <h3>
+            {{ module.id }} <small>v{{ module.version }} · {{ module.sourceId }}</small>
+          </h3>
+          <section>
+            <strong>对象与地点组件</strong>
+            <p v-if="!module.components.length" class="note">未声明</p>
+            <ul v-else>
+              <li v-for="component in module.components" :key="component.key">
+                {{ component.label }} <code>{{ component.key }}</code> ·
+                {{ component.scope === 'entity' ? '对象' : '地点' }} · {{ component.type }} ·
+                始终知情声明（alwaysKnown）{{ component.alwaysKnown ? '是' : '否' }} · 玩家前端可读真值
+                {{ component.playerTruth ? '是' : '否' }}
+                <small v-if="component.templateIds?.length">适用模板：{{ component.templateIds.join('、') }}</small>
+                <small v-if="component.entityIds?.length">适用对象：{{ component.entityIds.join('、') }}</small>
+                <small v-if="component.locationIds?.length">适用地点：{{ component.locationIds.join('、') }}</small>
+                <small
+                  v-if="
+                    !component.templateIds?.length && !component.entityIds?.length && !component.locationIds?.length
+                  "
+                  >适用：该作用域内未进一步限定的目标</small
+                >
+              </li>
+            </ul>
+          </section>
+          <section>
+            <strong>模块额外物理写权</strong>
+            <p v-if="!module.physicalEffects" class="note">未声明</p>
+            <ul v-else>
+              <li>角色：{{ module.physicalEffects.characters.join('、') || '无' }}</li>
+              <li>对象：{{ module.physicalEffects.entities.join('、') || '无' }}</li>
+              <li>可开合的容器 {{ module.physicalEffects.containers?.join('、') || '无' }}</li>
+              <li>可按这些模板创建对象 {{ module.physicalEffects.createTemplates?.join('、') || '无' }}</li>
+              <li>可销毁的对象 {{ module.physicalEffects.removeEntities?.join('、') || '无' }}</li>
+              <li>可按这些模板销毁对象 {{ module.physicalEffects.removeTemplates?.join('、') || '无' }}</li>
+            </ul>
+          </section>
+          <section>
+            <strong>时间钩子</strong>
+            <span v-if="!module.timeHooks.length">未声明</span>
+            <span v-for="hook in module.timeHooks" v-else :key="hook.id"
+              >{{ hook.title }} <code>{{ hook.id }}</code></span
+            >
+          </section>
+          <section>
+            <strong>所需宿主服务</strong>
+            <span>{{ module.requiredServices.join('、') || '无' }}</span>
+          </section>
+        </article>
+      </details>
       <details v-if="book.coverage || book.dataVersions?.length" class="report">
         <summary>
           <strong>核对报告</strong>
@@ -242,6 +295,30 @@ h3 {
   border: 1px solid var(--work-line);
   border-radius: 4px;
   background: var(--bar);
+}
+.gameplay {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--work-line);
+  border-radius: 4px;
+  background: var(--bar);
+}
+.gameplay > article {
+  border-left: 0;
+  padding-left: 0;
+}
+.gameplay section {
+  display: grid;
+  gap: 0.25rem;
+}
+.gameplay ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.gameplay li small,
+.gameplay section > span {
+  display: block;
 }
 .report summary span {
   display: inline-block;

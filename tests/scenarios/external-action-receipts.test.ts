@@ -210,6 +210,16 @@ it('admits only the correct queued action, persists a private terminal result ac
       expect.objectContaining({ actionId: queued, dispatch: 'queued' }),
     ]),
   )
+  expect(f.runtime.creatorInspection().pendingExternalActions).toEqual([
+    expect.objectContaining({
+      actionId: queued,
+      actorId: player,
+      operation: 'greetings-queue',
+      capability: 'demo-device',
+      dispatch: 'queued',
+      settlement: 'none',
+    }),
+  ])
   expect(f.inFlightResults).toEqual([{ admission: 'busy' }])
   expect(counterWrites()).toEqual(beforeQueue)
   await expect(f.submit(completed, 'applied', marker)).resolves.toEqual({ admission: 'unavailable' })
@@ -221,6 +231,7 @@ it('admits only the correct queued action, persists a private terminal result ac
     admission: 'accepted',
     processing: 'recorded',
   })
+  expect(reopened.creatorInspection().pendingExternalActions).toEqual([])
   await expect(f.submit(queued, 'applied', marker, true)).resolves.toEqual({
     admission: 'duplicate',
     processing: 'recorded',

@@ -29,10 +29,10 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import {
   parseWorldPackCharactersSourceV3,
   parseWorldPackPlayerSlotsSource,
-  parseWorldPackEntitiesSourceV2,
   parseWorldPackLocationsSource,
   parseWorldPackScenesSourceV2,
 } from '@perspectra/world-pack'
+import { parseEntityDocuments } from './entity-structure.ts'
 import { activityScriptPath } from '../runtime/activity-source.ts'
 import {
   graphReferences,
@@ -60,16 +60,19 @@ function json(root: string, path: string): unknown {
 export function readProject(source: string) {
   const root = realpathSync(source),
     m = manifest(root)
-  const characters = m.characterFiles.flatMap(file =>
-    parseWorldPackCharactersSourceV3(json(root, file), file).characters.map(c => ({
-      id: c.characterId,
-      name: c.displayName,
-    })),
+  const sourceCharacters = m.characterFiles.flatMap(
+    file => parseWorldPackCharactersSourceV3(json(root, file), file).characters,
   )
-  const items = m.entityFiles.flatMap(file =>
-    parseWorldPackEntitiesSourceV2(json(root, file), file).entities.map(e => ({
-      id: e.entityId,
-      name: e.name ?? e.entityId,
+  const characters = sourceCharacters.map(c => ({
+    id: c.characterId,
+    name: c.displayName,
+  }))
+  const entityDocuments = m.entityFiles.map(file => ({ file, doc: json(root, file) as Record<string, unknown> }))
+  const parsedEntities = parseEntityDocuments(entityDocuments, sourceCharacters)
+  const items = parsedEntities.flatMap(({ entities }) =>
+    entities.map(e => ({
+      id: String(e.entityId),
+      name: String(e.name ?? e.entityId),
     })),
   )
   const names = new Map(

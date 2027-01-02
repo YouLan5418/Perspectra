@@ -95,13 +95,23 @@ export interface CreatorInspectionSnapshot {
     lastMovementSeq: number | null
     processing: { transport: string; lastActivation: unknown }
   }[]
+  pendingExternalActions?: {
+    actionId: string
+    actorId: string
+    operation: string
+    capability: string
+    dispatch: 'intent' | 'queued' | 'terminal'
+    settlement: 'none' | 'pending' | 'settled' | 'failed'
+    attempt: number
+    conflictResources?: string[]
+  }[]
   entities: {
     id: string
     name: string
     state: WorldJsonObject
     holderMeaning: 'custody'
     effectiveLocationId: string | null
-    locationBasis: 'entity' | 'holder' | 'unknown'
+    locationBasis: 'entity' | 'holder' | 'container' | 'unknown'
     lastChangeSeq: number
   }[]
   /** Why the last round did or did not bring an event. */

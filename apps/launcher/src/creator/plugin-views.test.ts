@@ -107,3 +107,58 @@ it('shows the contributed panel only on a successful creator snapshot', async ()
   expect(await render(false)).toContain('当前进度')
   expect(await render(true)).not.toContain('当前进度')
 })
+
+it('shows every pending external action without assigning an actor kind or exposing receipts and parameters', async () => {
+  async function render(actions: unknown[]) {
+    const pinia = createPinia()
+    const app = createSSRApp(StatusView).use(pinia)
+    const store = useCreatorStore(pinia)
+    store.world = {
+      ...mockDebug(),
+      pendingExternalActions: actions,
+    } as typeof store.world
+    return renderToString(app)
+  }
+  const html = await render([
+    {
+      actionId: 'action:mail-1',
+      actorId: 'character:lin',
+      operation: 'message:send',
+      capability: 'carrier-mail',
+      dispatch: 'queued',
+      settlement: 'pending',
+      attempt: 2,
+      conflictResources: ['inbox:front-desk'],
+      parameters: { privateValue: 'PARAMETER_SECRET' },
+      receipt: { privateValue: 'RECEIPT_SECRET' },
+    },
+    {
+      actionId: 'action:walk-2',
+      actorId: 'character:player',
+      operation: 'walk:leave',
+      capability: 'world-movement',
+      dispatch: 'terminal',
+      settlement: 'failed',
+      attempt: 1,
+    },
+  ])
+  for (const value of [
+    '未决外部行动 · 2',
+    '林澄',
+    '玩家',
+    'message:send',
+    'carrier-mail',
+    '已排队',
+    '待结算',
+    '尝试次数',
+    '2',
+    'inbox:front-desk',
+    '终态',
+    '结算失败',
+    '角色类型未作推断',
+  ])
+    expect(html).toContain(value)
+  expect(html).not.toContain('PARAMETER_SECRET')
+  expect(html).not.toContain('RECEIPT_SECRET')
+  expect(await render([])).not.toContain('未决外部行动')
+})

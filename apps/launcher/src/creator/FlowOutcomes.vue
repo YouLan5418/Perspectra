@@ -53,7 +53,7 @@ function appearance(item: Item, value: string) {
     >
       添加状态告知
     </button>
-    <small v-if="!statuses.length">请先在「变量与世界事件」声明公共变量。</small>
+    <small v-if="!statuses.length">请先在「规则 → 世界变量」声明公共变量。</small>
   </details>
   <details v-if="field === 'privateNotes'">
     <summary>个人记录 · {{ node.privateNotes?.length ?? 0 }}</summary>

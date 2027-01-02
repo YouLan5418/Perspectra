@@ -2,10 +2,18 @@
 import { computed, nextTick, ref } from 'vue'
 import { Plus, Pencil } from '@lucide/vue'
 import type { WorldRecord } from '@perspectra/world-pack/editor-fields'
+import { itemIndex } from '@perspectra/host/editor/item-placement'
 import { editorRequest } from './editor-api.ts'
 const props = defineProps<{ locationId: string; records: WorldRecord[]; refresh: () => Promise<void> }>()
 const emit = defineEmits<{ open: [id: string] }>()
-const items = computed(() => props.records.filter(r => r.kind === 'item' && r.values.locationId === props.locationId))
+const index = computed(() => itemIndex(props.records))
+const items = computed(() =>
+  [...index.value.items.values()].filter(r => index.value.trace(r.values).locationId === props.locationId),
+)
+function placement(item: WorldRecord) {
+  const { holder, ancestors } = index.value.trace(item.values)
+  return [holder?.name, ...ancestors.map(a => a.name)].filter(Boolean).join(' › ') || '直接放置'
+}
 const kinds = computed(() => [...new Set(props.records.filter(r => r.kind === 'item').map(r => String(r.values.kind)))])
 const draft = ref<{ item: WorldRecord | null; name: string; kind: string }>()
 const nameInput = ref<HTMLInputElement>(),
@@ -86,7 +94,7 @@ defineExpose({
     <p v-if="!items.length && !draft">此地点还没有放置物品。</p>
     <div v-for="item in items" :key="item.id" class="item-row">
       <button class="link" type="button" @click="emit('open', item.id)">{{ item.name }}</button
-      ><small>{{ item.values.kind }}</small>
+      ><small>{{ placement(item) }} · {{ item.values.kind }}</small>
       <button type="button" :aria-label="'编辑' + item.name" @click="edit(item)">
         <Pencil :size="14" aria-hidden="true" />
       </button>

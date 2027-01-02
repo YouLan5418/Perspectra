@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { asRecord, inlineJson, readable } from './format.ts'
 import { useCreatorStore } from './store.ts'
-import { entityChangeSummary } from './model.ts'
+import { entityChangeSummary, itemCustodyLabel } from './model.ts'
 import type { CreatorHistoryItem } from '../../../host/src/runtime/creator-history.ts'
 
 const store = useCreatorStore()
@@ -47,7 +47,7 @@ const changes = computed(() => {
 <template>
   <div class="cr-scroll">
     <div class="cr-list-head" data-layout="items">
-      <span>物品</span><span>保管者</span><span>有效地点</span><span>最近变更</span>
+      <span>物品</span><span>保管者与容器</span><span>有效地点</span><span>最近变更</span>
     </div>
     <div
       v-for="entity in store.entities"
@@ -62,11 +62,17 @@ const changes = computed(() => {
       @click="store.selectEntity(entity.id, entity.name)"
     >
       <span class="cr-strong">{{ entity.name }}</span>
-      <span class="cr-muted">{{ store.label(asRecord(entity.state).holderId as string) || '无人保管' }}</span>
+      <span class="cr-muted">{{ itemCustodyLabel(entity.state, store.names) || '无人保管' }}</span>
       <span class="cr-muted"
         >{{ store.label(entity.effectiveLocationId, 'locations') || '未知' }} ·
         {{
-          entity.locationBasis === 'holder' ? '随保管者' : entity.locationBasis === 'entity' ? '物品自身' : '未知'
+          entity.locationBasis === 'holder'
+            ? '随保管者'
+            : entity.locationBasis === 'container'
+              ? '随容器'
+              : entity.locationBasis === 'entity'
+                ? '物品自身'
+                : '未知'
         }}</span
       >
       <span class="cr-muted">#{{ entity.lastChangeSeq }}</span>

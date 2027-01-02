@@ -98,21 +98,39 @@ export function observationSummary(content: Record<string, unknown>, names: Name
 }
 
 /** 物品的初始地点、保管变更和随人移动分开描述。 */
+export function itemCustodyLabel(value: unknown, names: NameTables) {
+  const state = asRecord(value)
+  const holder = shorten(text(state.effectiveHolderId) || text(state.holderId), names.characters)
+  const containers = asArray(state.ancestorEntityIds)
+    .map(id => shorten(text(id), names.entities))
+    .reverse()
+  return [holder, ...containers].filter(Boolean).join(' › ')
+}
+
 export function entityChangeSummary(item: CreatorHistoryItem, names: NameTables): string {
   const change = item.entityChange
   if (!change) return ''
   const { before, after } = change
   if (change.followsHolder) {
     const to = shorten(text(asRecord(item.event.data).toLocationId), names.locations)
-    const who = shorten(before?.holderId, names.characters) || '保管者'
+    const who = shorten(before?.effectiveHolderId ?? before?.holderId, names.characters) || '保管者'
     return to ? `随${who}移动到${to}` : `随${who}移动`
   }
-  const position = (state: NonNullable<typeof after>) =>
-    state.holderId
+  const position = (state: NonNullable<typeof after>) => {
+    if (state.ancestorEntityIds?.length)
+      return [shorten(state.effectiveLocationId, names.locations), itemCustodyLabel(state, names)]
+        .filter(Boolean)
+        .join(' › ')
+    return state.holderId
       ? `由${shorten(state.holderId, names.characters)}保管`
       : shorten(state.locationId, names.locations) || '地点未知'
+  }
   if (!after) return '已移除'
-  if (!before) return `初始登记 · ${position(after)}`
+  if (!before) return (item.event.eventType === 'entity.created' ? '新建' : '初始登记') + ' · ' + position(after)
+  if (item.event.eventType === 'entity.access-changed') {
+    const data = asRecord(item.event.data)
+    return shorten(text(data.entityId), names.entities) + (data.toOpen ? '打开' : '关闭') + ' · ' + position(after)
+  }
   return position(before) === position(after) ? position(after) : `${position(before)} → ${position(after)}`
 }
 
@@ -230,6 +248,11 @@ function eventNode(item: CreatorHistoryItem, names: NameTables, sceneLocations: 
         detail: text(data.fromLocationId) ? `来自 ${shorten(text(data.fromLocationId), names.locations)}` : '',
       }
     case 'entity.upsert':
+    case 'entity.created':
+    case 'entity.removed':
+    case 'entity.reparented':
+    case 'entity.access-changed':
+    case 'entity.taken':
     case 'entity.transferred':
     case 'entity.remove': {
       const entityId = text(data.entityId) || text(data.id)
@@ -240,7 +263,7 @@ function eventNode(item: CreatorHistoryItem, names: NameTables, sceneLocations: 
       const verb =
         event.eventType === 'entity.transferred'
           ? '物品转交'
-          : event.eventType === 'entity.remove'
+          : event.eventType === 'entity.remove' || event.eventType === 'entity.removed'
             ? '物品移除'
             : '物品更新'
       return {

@@ -51,6 +51,7 @@ import {
   treeCheck,
   checkSummary,
   issueSummary,
+  objectAncestorHistory,
   describe,
   textValue,
   type Mark,
@@ -170,6 +171,12 @@ const stepOf = (e: RunEntry) => book.value.records.get(e.index)?.step
 const row = computed(() => selected.value && book.value.records.get(selected.value.index))
 const step = computed(() => (selected.value ? row.value?.step : withinStep.value))
 const frame = computed(() => row.value?.frame)
+const ancestorHistory = computed(() => objectAncestorHistory(props.c, props.trace))
+const ancestorChanges = computed(
+  () => ancestorHistory.value?.changes.filter(change => change.frame === frame.value?.frame) ?? [],
+)
+const ancestorChainText = (chain: { parts: string[]; complete: boolean }) =>
+  chain.parts.join(' › ') + (chain.complete ? '' : ' › 祖先未记录')
 const activities = computed(
   () =>
     frame.value?.events.flatMap(e => {
@@ -1208,6 +1215,29 @@ const titles: Record<string, string> = {
                   </div>
 
                   <div v-show="frameSub === 'events'" class="sub-panel">
+                    <p v-if="ancestorChanges.length" class="event-text" role="note">
+                      {{
+                        ancestorHistory?.baseline === 'snapshot' ? '快照起点及' : '轨迹起点的'
+                      }}对象位置不在事件流中；这里只按已返回的创建与移动事件还原，祖先未记录表示当前无法核实完整链。
+                    </p>
+                    <details v-if="ancestorChanges.length" class="event-fold" open>
+                      <summary>对象祖先链历史 · {{ ancestorChanges.length }}</summary>
+                      <div v-for="change in ancestorChanges" :key="change.entityId" class="lineage-change">
+                        <strong>{{ change.label }}</strong>
+                        <p>
+                          {{
+                            change.before
+                              ? ancestorChainText(change.before)
+                              : change.kind === 'created'
+                                ? '对象新建'
+                                : '轨迹起点未记录'
+                          }}
+                          →
+                          {{ change.after ? ancestorChainText(change.after) : '对象已移除' }}
+                        </p>
+                        <small>依据事件 {{ change.eventSeqs.map(seq => '#' + seq).join('、') }}</small>
+                      </div>
+                    </details>
                     <details v-for="event in frame.events" :key="event.seq" class="event-fold">
                       <summary>
                         <span class="seq-num">#{{ event.seq }}</span> {{ event.eventType }}
@@ -2072,6 +2102,19 @@ const titles: Record<string, string> = {
 .event-fold > summary {
   font-size: 12px;
   padding: 3px 0;
+}
+.lineage-change {
+  padding: 4px 8px;
+  border-top: 1px solid #26313d;
+  font-size: 12px;
+}
+.lineage-change p {
+  margin: 3px 0;
+  color: #c8d8e8;
+  overflow-wrap: anywhere;
+}
+.lineage-change small {
+  color: #8799aa;
 }
 .seq-num {
   font-family: var(--work-mono, monospace);

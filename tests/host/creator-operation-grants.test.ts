@@ -64,6 +64,18 @@ it('lists stable operation refs from effective drafts and legacy providers witho
   const before = raw()
   const initial = await book()
   expect(initial).toEqual(await runEditorCli(['operation-grants', source]))
+  expect(initial).not.toHaveProperty('presentations')
+  const guidance = (await runEditorCli(['operation-tool-guidance', source])) as {
+    operations: { id: string; presentation: string; modelToolName?: string }[]
+    presentations: Record<string, string>
+    conflictGuidance: string
+  }
+  expect(guidance).toEqual(await editorCommand(source, { operation: 'operation-tool-guidance' }))
+  expect(guidance.presentations.auto).toContain('活动或冻结窗口')
+  expect(guidance.conflictGuidance).toContain('当前候选')
+  expect(guidance.operations).toContainEqual(
+    expect.objectContaining({ id, presentation: 'native', modelToolName: 'inspect_note' }),
+  )
   expect(initial.characters.map(c => c.id)).toEqual(expect.arrayContaining([player, npc]))
   expect(initial.operationGrants).toEqual({})
   expect(initial.operations).toEqual(

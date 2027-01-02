@@ -9,8 +9,11 @@ const publicEntries = computed(() => Object.entries(asRecord(store.world?.status
 const characterEntries = computed(() => Object.entries(asRecord(store.world?.statusTruth?.characters)))
 const catalog = computed(() => store.world?.statusOperations)
 const gameplay = computed(() => store.world?.gameplayOperations ?? [])
+const pendingExternalActions = computed(() => store.world?.pendingExternalActions ?? [])
 const search = ref('')
 const roles = { player: '玩家', npc: 'NPC', any: '玩家与 NPC' }
+const dispatchLabels = { intent: '意图', queued: '已排队', terminal: '终态' }
+const settlementLabels = { none: '未结算', pending: '待结算', failed: '结算失败', settled: '已结算' }
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase()
   return catalog.value?.operations.filter(op => (op.id + ' ' + op.label).toLowerCase().includes(query)) ?? []
@@ -90,6 +93,32 @@ function select(path: string, label: string) {
         </tbody>
       </table>
     </section>
+    <section v-if="pendingExternalActions.length" class="cr-section">
+      <h2>未决外部行动 · {{ pendingExternalActions.length }}</h2>
+      <p>当前快照中的外部行动记录。角色类型未作推断，回执和行动参数不在此处展示。</p>
+      <ol class="cr-pending-actions">
+        <li v-for="action in pendingExternalActions" :key="action.actionId">
+          <strong>{{ store.label(action.actorId) }}</strong>
+          <small class="cr-mono">{{ action.actionId }}</small>
+          <dl>
+            <dt>操作</dt>
+            <dd>{{ action.operation }}</dd>
+            <dt>能力</dt>
+            <dd>{{ action.capability }}</dd>
+            <dt>分派</dt>
+            <dd>{{ dispatchLabels[action.dispatch] }}</dd>
+            <dt>结算</dt>
+            <dd>{{ settlementLabels[action.settlement] }}</dd>
+            <dt>尝试次数</dt>
+            <dd>{{ action.attempt }}</dd>
+            <template v-if="action.conflictResources?.length">
+              <dt>冲突资源</dt>
+              <dd>{{ action.conflictResources.join('、') }}</dd>
+            </template>
+          </dl>
+        </li>
+      </ol>
+    </section>
     <section class="cr-section">
       <h2>公开状态</h2>
       <div class="cr-grid">
@@ -163,5 +192,30 @@ summary {
   display: block;
   color: var(--cr-dim);
   overflow-wrap: anywhere;
+}
+.cr-pending-actions {
+  display: grid;
+  gap: 12px;
+  padding-left: 1.5rem;
+}
+.cr-pending-actions > li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cr-pending-actions small {
+  display: block;
+  color: var(--cr-dim);
+}
+.cr-pending-actions dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 10px;
+  margin: 6px 0 0;
+}
+.cr-pending-actions dt {
+  color: var(--cr-dim);
+}
+.cr-pending-actions dd {
+  margin: 0;
 }
 </style>

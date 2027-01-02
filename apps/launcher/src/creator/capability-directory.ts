@@ -214,7 +214,12 @@ export function useCapabilityDirectory(packId: string) {
     loading.value = true
     try {
       if (workspace !== currentEditorWorkspace()) throw Error('工程已切换，请重新打开工程能力。')
-      const result = await editorRequest<ProjectCapabilities>('capabilities', {}, workspace, controller.signal)
+      const result = await editorRequest<ProjectCapabilities>(
+        'capabilities',
+        { includeGameplayDeclarations: true },
+        workspace,
+        controller.signal,
+      )
       if (controller.signal.aborted) return
       if (workspace !== currentEditorWorkspace() || result.packId !== packId)
         throw Error('工程已切换，请重新打开工程能力。')
@@ -272,6 +277,7 @@ export function useCapabilityDirectory(packId: string) {
   const current = computed(() => matches.value.find(row => row.id === selected.value) ?? matches.value[0])
   const provider = computed(() => current.value && providerOf(current.value))
   const details = computed(() => (current.value ? metadata(current.value) : []))
+  const gameplayModules = computed(() => book.value?.gameplayModules ?? [])
   const reason = computed(() => current.value?.reason ?? (current.value?.route ? undefined : provider.value?.reason))
   const destination = computed(() => {
     const route = current.value?.route ?? provider.value?.route
@@ -333,6 +339,7 @@ export function useCapabilityDirectory(packId: string) {
     activities,
     provider,
     details,
+    gameplayModules,
     reason,
     destination,
     destinationId,

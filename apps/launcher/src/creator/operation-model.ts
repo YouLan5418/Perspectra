@@ -7,6 +7,12 @@ import {
 import type { OperationGrantBook } from '../../../host/src/editor/operation-grants.ts'
 import type { EditorGraph, EditorGraphV2, StagePort } from '../../../host/src/editor/activity-graph.ts'
 import type { InteractionsDraft } from '../../../host/src/editor/interaction-compiler.ts'
+export {
+  defaultToolGuidance,
+  hasToolNameConflict,
+  toolGuidance,
+  toolNameConflictGuidance,
+} from '@perspectra/host/editor/operation-tool-guidance'
 
 type Grants = OperationGrantBook['operationGrants']
 type Rule = NonNullable<Grants['default']>

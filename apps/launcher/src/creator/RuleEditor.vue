@@ -26,6 +26,7 @@ const props = defineProps<{
   initialEvent?: string | undefined
   initialVariable?: string | undefined
   initialTab?: 'event' | 'tempo' | undefined
+  initialGrant?: string | undefined
 }>()
 const emit = defineEmits<{
   activity: [key: string, choice: string, field: string, reference: string]
@@ -393,6 +394,7 @@ function wakes(ids: string[]) {
   else delete event.value.wakeCharacters
 }
 defineExpose({
+  tab,
   dirty: computed(
     () => !!(dirty.value || newFlag.value || returnPace.value || subscriptions.value?.dirty || tempo.value?.dirty),
   ),
@@ -414,6 +416,11 @@ onMounted(() => {
       await load('pacing', props.initialEvent ?? data.value.pacing[0]?.id)
       await nextTick()
       tempo.value?.reveal()
+    } else if (props.initialGrant) {
+      const pair = props.initialGrant
+      await load('event', data.value.events.find(e => e.type === pair.split('/')[1])?.id)
+      await nextTick()
+      subscriptions.value?.reveal(pair)
     } else if (props.initialEvent || props.initialTab === 'event')
       await load('event', props.initialEvent ?? data.value.events[0]?.id)
     else await load('variable', props.initialVariable ?? data.value.variables[0]?.key)

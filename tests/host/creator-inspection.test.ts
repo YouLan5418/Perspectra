@@ -8,11 +8,46 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { createHostServer } from '../../apps/host/src/runtime/http-server.ts'
 import { creatorInspectionQuery } from '../../apps/host/src/runtime/creator-inspection.ts'
+import { entityHistoryReader } from '../../apps/host/src/runtime/creator-history.ts'
 import { renderRequest } from '../../packages/providers/src/chat/wire.ts'
 import { RequestInspector } from '../../packages/providers/src/chat/request-inspector.ts'
 import { createChatServer, fakeModels } from '../support/fake-provider.ts'
 
 const cleanups: (() => Promise<void>)[] = []
+it('traces a nested item through its parent, a moving carrier and removal without granting direct custody', () => {
+  const step = entityHistoryReader('gift')
+  const room = { kind: 'location', id: 'porch' }
+  const box = { kind: 'entity', id: 'case' }
+  const actor = { kind: 'character', id: 'traveller' }
+  step({ eventType: 'character.created', data: { characterId: actor.id, locationId: 'porch' } })
+  step({
+    eventType: 'entity.upsert',
+    data: { entityId: box.id, kind: 'case', parent: room, access: { open: true, transparent: false } },
+  })
+  expect(
+    step({ eventType: 'entity.created', data: { entityId: 'gift', kind: 'token', templateId: 'token', parent: box } }),
+  ).toMatchObject({
+    before: null,
+    after: { ancestorEntityIds: ['case'], effectiveLocationId: 'porch', holderId: null },
+  })
+  expect(
+    step({
+      eventType: 'entity.reparented',
+      data: { entityId: box.id, fromParent: room, toParent: actor, interactionId: 'take', characterId: actor.id },
+    }),
+  ).toMatchObject({ before: { effectiveHolderId: null }, after: { holderId: null, effectiveHolderId: 'traveller' } })
+  expect(
+    step({ eventType: 'character.moved', data: { characterId: actor.id, toLocationId: 'library' } }),
+  ).toMatchObject({
+    followsHolder: true,
+    before: { effectiveLocationId: 'porch' },
+    after: { effectiveLocationId: 'library' },
+  })
+  expect(step({ eventType: 'entity.removed', data: { entityId: 'gift', fromParent: box } })).toMatchObject({
+    after: null,
+  })
+  expect(step({ eventType: 'character.moved', data: { characterId: actor.id, toLocationId: 'porch' } })).toBeNull()
+})
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close()
 })

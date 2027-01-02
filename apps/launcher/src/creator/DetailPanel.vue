@@ -25,7 +25,7 @@ import ChainSection from './ChainSection.vue'
 import CharacterObservations from './CharacterObservations.vue'
 import { useCreatorStore } from './store.ts'
 import type { TraceNode } from './types.ts'
-import { entityChangeSummary, observationSummary } from './model.ts'
+import { entityChangeSummary, itemCustodyLabel, observationSummary } from './model.ts'
 
 type CharacterDetail = NonNullable<CreatorInspectionSnapshot['character']>
 
@@ -806,16 +806,18 @@ function toneOf(value: boolean): string {
           <div class="cr-kv">
             <dt>物品</dt>
             <dd>{{ entity?.name ?? selection.id }}</dd>
-            <dt>保管者</dt>
-            <dd>{{ store.label(asRecord(entity?.state).holderId as string) || '无人保管' }}</dd>
+            <dt>保管者与容器</dt>
+            <dd>{{ itemCustodyLabel(entity?.state, store.names) || '无人保管' }}</dd>
             <dt>有效地点</dt>
             <dd>
               {{ store.label(entity?.effectiveLocationId, 'locations') || '未知' }}（依据：{{
                 entity?.locationBasis === 'holder'
                   ? '来自保管者位置'
-                  : entity?.locationBasis === 'entity'
-                    ? '物品自身地点'
-                    : '未知'
+                  : entity?.locationBasis === 'container'
+                    ? '来自上层容器'
+                    : entity?.locationBasis === 'entity'
+                      ? '物品自身地点'
+                      : '未知'
               }}）
             </dd>
             <dt>最近变更</dt>

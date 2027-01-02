@@ -11,6 +11,7 @@ import { pageBindings } from './activity-pages.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import type { AuthoringCapability } from '../authoring-registry.ts'
 import { capabilityContent } from './capability-content.ts'
+import type { GameplayModuleDeclarationSummary } from './capability-content.ts'
 import { pluginEditor } from './plugin-config.ts'
 
 export interface ProjectCapabilities {
@@ -20,13 +21,28 @@ export interface ProjectCapabilities {
   warnings: string[]
   coverage: CapabilityCoverage
   dataVersions: { id: string; version: number; supported: number[] }[]
+  /** Optional workbench or explicit CLI detail; omitted from the stable catalog by default. */
+  gameplayModules?: GameplayModuleDeclarationSummary[]
 }
 
 /** Only authoring declarations leave the host. No config values, callbacks or installed host settings. */
-export async function projectCapabilities(sourcePath: string): Promise<ProjectCapabilities> {
+export async function projectCapabilities(
+  sourcePath: string,
+  options: { includeGameplayDeclarations?: boolean } = {},
+): Promise<ProjectCapabilities> {
   const root = realpathSync(sourcePath)
-  const { pack, selection, registry, warnings, menus, status, interactionParameters, products, declarations } =
-    await capabilityContent(root)
+  const {
+    pack,
+    selection,
+    registry,
+    warnings,
+    menus,
+    status,
+    interactionParameters,
+    products,
+    declarations,
+    gameplayModules,
+  } = await capabilityContent(root)
   const expected = expectedCapabilities(pack)
   for (const id of Object.keys(pack.plugins ?? {})) {
     const plugin = selection.content.find(row => row.id === id)!
@@ -106,12 +122,17 @@ export async function projectCapabilities(sourcePath: string): Promise<ProjectCa
     warnings,
     coverage: coverage(entries, expected),
     dataVersions: products.map(({ id, version, supported }) => ({ id, version, supported })),
+    ...(options.includeGameplayDeclarations ? { gameplayModules } : {}),
   }
 }
 
-export async function queryCapabilities(root: string, id: unknown) {
+export async function queryCapabilities(
+  root: string,
+  id: unknown,
+  options: { includeGameplayDeclarations?: boolean } = {},
+) {
   if (id !== undefined && (typeof id !== 'string' || !id)) throw new TypeError('需要完整的工程能力标识。')
-  const catalog = await projectCapabilities(root)
+  const catalog = await projectCapabilities(root, options)
   if (id === undefined) return catalog
   const entry = catalog.entries.find(e => e.id === id)
   if (!entry) throw new TypeError('当前工程没有这项能力：' + id)

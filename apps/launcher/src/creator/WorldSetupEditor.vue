@@ -13,10 +13,20 @@ const props = defineProps<{
   initialKind?: string | undefined
   initialGoals?: boolean
   scopedActor?: boolean
+  scope?: 'world' | 'actor' | 'all' | 'compatibility'
 }>()
 const emit = defineEmits<{ opening: [] }>()
 const actorKinds: SetupKind[] = ['portrayal', 'cognition', 'memory']
-const kinds: SetupKind[] = ['world', ...actorKinds, 'presentation', 'manifestation', 'reaction']
+const scope = props.scope ?? (props.scopedActor ? 'actor' : 'all')
+const worldKinds: SetupKind[] = ['world', 'presentation', 'manifestation']
+const kinds: SetupKind[] =
+  scope === 'actor'
+    ? actorKinds
+    : scope === 'world'
+      ? worldKinds
+      : scope === 'compatibility'
+        ? ['reaction']
+        : [...worldKinds, ...actorKinds, 'reaction']
 function changeReaction(event: Event) {
   const profile = (event.target as HTMLSelectElement).value
   draft.value = profile === 'disabled' ? { mode: 'disabled' } : { mode: 'responsive', profile }
@@ -87,32 +97,31 @@ defineExpose({
     await save()
   },
 })
-onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'world', props.initialCharacter ?? '')))
+onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? kinds[0]!, props.initialCharacter ?? '')))
 </script>
 <template>
   <section class="setup">
-    <h2 v-if="!scopedActor">世界与角色开局</h2>
+    <h2 v-if="scope !== 'actor'">
+      {{
+        scope === 'world' ? '世界基调与设定' : scope === 'compatibility' ? '旧版反应配置 · 仅兼容' : '世界与角色开局'
+      }}
+    </h2>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <fieldset v-if="book" :disabled="busy">
-      <legend v-if="scopedActor">
+      <legend v-if="scope === 'actor'">
         {{ book.records.characters.find(c => c.id === character)?.name ?? character }} · {{ formNames[book.kind] }}
       </legend>
-      <div class="choices">
-        <button
-          v-for="k in scopedActor ? actorKinds : kinds"
-          :key="k"
-          :aria-pressed="book.kind === k"
-          @click="switchTo(k, character)"
-        >
-          {{ formNames[k] }}
+      <div v-if="kinds.length > 1" class="choices">
+        <button v-for="k in kinds" :key="k" :aria-pressed="book.kind === k" @click="switchTo(k, character)">
+          {{ k === 'reaction' ? '旧版反应配置 · 仅兼容' : formNames[k] }}
         </button>
       </div>
-      <p v-if="!scopedActor && book.kind === 'world'">
+      <p v-if="book.kind === 'world'">
         世界描述和开局事实用于设定。默认舞台的「序幕」提示固定。要在开场播放剧情，请使用活动和舞台设置。
         <button @click="emit('opening')">查看开场自动推进</button>
       </p>
-      <label v-if="!scopedActor && actorKinds.includes(book.kind)"
+      <label v-if="scope === 'all' && actorKinds.includes(book.kind)"
         >角色
         <select
           aria-label="开局设置角色"
@@ -183,7 +192,13 @@ onMounted(() => run(() => read(kinds.find(k => k === props.initialKind) ?? 'worl
       <ModeConfigFields
         v-else
         :key="book.kind + '|' + character"
-        :initial-path="initialGoals && book.kind === 'cognition' ? ['goals'] : undefined"
+        :initial-path="
+          initialGoals && book.kind === 'cognition'
+            ? ['goals']
+            : initialKind === 'initialFacts' && book.kind === 'world'
+              ? ['initialFacts']
+              : undefined
+        "
         :mode="book.kind"
         :schema="book.schema"
         :config="draft"

@@ -1,17 +1,17 @@
 // The creator's read-only queries over one world instance. Nothing here reaches a character or the player.
 import { inspectMind } from '@perspectra/core'
-import { brandId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import {
-  currentCharacterLifecycle,
-  currentEntityState,
-  currentLocation,
-  currentSceneStates,
-} from '@perspectra/core/kernel'
+import { brandId, type StoredWorldEvent, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { currentCharacterLifecycle, worldFactIndex, currentLocation, currentSceneStates } from '@perspectra/core/kernel'
 import type { MemoryInstance, SchedulerResult, ExecutionCycleResult } from '@perspectra/sdk'
 import type { RequestInspector } from '@perspectra/providers/chat'
 import { CharacterViewBuilder, WorldStore } from '@perspectra/core/store'
 import { resolve } from 'node:path'
-import { creatorHistory, creatorHistoryQuery, type CreatorHistoryQuery } from './creator-history.ts'
+import {
+  creatorHistory,
+  creatorHistoryQuery,
+  inspectedEntityState,
+  type CreatorHistoryQuery,
+} from './creator-history.ts'
 import {
   creatorInspectionQuery,
   type CreatorInspectionQuery,
@@ -57,6 +57,52 @@ export interface CreatorQueryHost {
   readonly memoryIsCore: boolean
 }
 
+function committedExternalActionIds(events: readonly StoredWorldEvent[]): Set<string> {
+  const ids = new Set<string>()
+  for (const event of events) {
+    const data = event.data as WorldJsonObject
+    if (event.eventType === 'external-action.recorded' && typeof data.actionId === 'string') {
+      ids.add(data.actionId)
+      continue
+    }
+    if (event.eventType === 'status.updated') {
+      const queue = data.externalQueue as WorldJsonObject | undefined
+      if (queue?.kind === 'host.queued-external-action/v1' && typeof queue.actionId === 'string')
+        ids.add(queue.actionId)
+      const completion = data.externalCompletion as WorldJsonObject | undefined
+      if (completion?.kind === 'host.completed-external-action/v1' && typeof completion.actionId === 'string')
+        ids.add(completion.actionId)
+    }
+  }
+  return ids
+}
+
+export function pendingExternalActions(
+  store: WorldStore,
+  address: WorldAddress,
+  committedEvents?: readonly StoredWorldEvent[],
+) {
+  if (!store.hasUnsettledExternalActions(address)) return []
+  const committedIds = committedEvents ? committedExternalActionIds(committedEvents) : undefined
+  return store
+    .externalActions(address)
+    .filter(
+      row =>
+        (row.dispatch !== 'terminal' || row.settlement === 'pending' || row.settlement === 'failed') &&
+        (committedIds === undefined || (row.dispatch !== 'intent' && committedIds.has(row.actionId))),
+    )
+    .map(({ actionId, actorId, operation, capability, dispatch, settlement, attempt, conflictResources }) => ({
+      actionId,
+      actorId,
+      operation,
+      capability,
+      dispatch,
+      settlement,
+      attempt,
+      ...(conflictResources && { conflictResources: [...conflictResources] }),
+    }))
+}
+
 export function creatorHistorySnapshot(host: CreatorQueryHost, input: CreatorHistoryQuery = {}) {
   if (host.closing) throw new TypeError('运行实例已关闭')
   const query = creatorHistoryQuery(input as Record<string, unknown>)
@@ -65,7 +111,13 @@ export function creatorHistorySnapshot(host: CreatorQueryHost, input: CreatorHis
   try {
     if (
       query.entityId !== undefined &&
-      currentEntityState(store.readEvents(host.address), query.entityId) === undefined
+      !store
+        .readEvents(host.address)
+        .some(
+          event =>
+            (event.eventType === 'entity.upsert' || event.eventType === 'entity.created') &&
+            (event.data as WorldJsonObject).entityId === query.entityId,
+        )
     )
       throw new TypeError('未知物品')
     return {
@@ -115,38 +167,33 @@ export function creatorInspectionSnapshot(
         },
       }
     })
-    const entityIds = [
-      ...new Set(
-        events
-          .filter(event => event.eventType === 'entity.upsert')
-          .map(event => String((event.data as WorldJsonObject).entityId)),
-      ),
-    ]
-    const entities = entityIds.map(id => {
-      const state = currentEntityState(events, id)!
-      const holderLocation = characters.find(character => character.id === state.holderId)?.locationId ?? null
-      // 状态更新的 upsert 常常只写 kind / locationId，名称取最近一次写明 name 的记录。
-      const named = events.findLast(
-        event =>
-          event.eventType === 'entity.upsert' &&
-          (event.data as WorldJsonObject).entityId === id &&
-          typeof (event.data as WorldJsonObject).name === 'string',
-      )
+    const facts = worldFactIndex(events)
+    const lastChange = new Map<string, number>()
+    for (const event of events) {
+      if (!event.eventType.startsWith('entity.')) continue
+      const id = (event.data as WorldJsonObject).entityId
+      if (typeof id === 'string') lastChange.set(id, event.seq)
+    }
+    const entities = facts.objects().map(({ entityId: id, name }) => {
+      const state = inspectedEntityState(facts, id)!
+      const custody = facts.effectiveCustody(id)
       return {
         id,
-        name: String((named?.data as WorldJsonObject | undefined)?.name ?? id),
+        name: name ?? id,
         state,
         holderMeaning: 'custody' as const,
-        effectiveLocationId: state.locationId ?? holderLocation,
-        locationBasis:
-          state.locationId !== null
-            ? ('entity' as const)
-            : holderLocation !== null
+        effectiveLocationId: custody?.locationId ?? null,
+        locationBasis: !custody?.locationId
+          ? ('unknown' as const)
+          : custody.depth
+            ? ('container' as const)
+            : custody.holderId
               ? ('holder' as const)
-              : ('unknown' as const),
-        lastChangeSeq: events.findLast(
-          event => event.eventType.startsWith('entity.') && (event.data as WorldJsonObject).entityId === id,
-        )!.seq,
+              : ('entity' as const),
+        lastChangeSeq: Math.max(
+          lastChange.get(id)!,
+          ...(custody?.ancestorEntityIds ?? []).map(key => lastChange.get(key)!),
+        ),
       }
     })
     const selectedEvents =
@@ -171,6 +218,7 @@ export function creatorInspectionSnapshot(
       captureEnabled: host.inspector.enabled,
       characters,
       entities,
+      pendingExternalActions: pendingExternalActions(store, host.address, events),
       gameplayOperations: host.gameplayOperations(),
       statusOperations: host.statusOperations(),
       statusTruth: truth ? { public: truth.public, characters: truth.characters } : null,

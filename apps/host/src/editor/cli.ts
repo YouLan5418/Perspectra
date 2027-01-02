@@ -18,6 +18,66 @@ export function runEditorCli(args: string[], settings: readonly HostPluginSettin
 
 async function executeEditorCli(args: string[], settings: readonly HostPluginSettings[]) {
   const [command, source, arg, extra] = args
+  const savedActionsUsage = 'worldpack editor save-inspect <save-dir> [entity-id]'
+  if (command === 'save-inspect') {
+    if (source === '--help')
+      return {
+        usage: savedActionsUsage,
+        description:
+          '只读检查已关闭故事线的未决外部行动。指定物品 ID 时同时列出容器与保管流转历史。仅供作者排查，不能直接提供给角色。',
+      }
+    if (!source || source.startsWith('--') || arg?.startsWith('--') || extra !== undefined || settings.length)
+      throw new TypeError(savedActionsUsage)
+    const { inspectSavedActions } = await import('./upgrade-check.ts')
+    return inspectSavedActions(source, arg)
+  }
+  const upgradeUsage = 'worldpack editor upgrade-check <pack> <save-dir> [--layer <dir>]...'
+  if (command === 'upgrade-check') {
+    if (source === '--help')
+      return {
+        usage: upgradeUsage,
+        description: '预检已停止的存档与候选源包的兼容性，不执行升级。多层按参数顺序组合，不兼容时退出码为 2。',
+      }
+    if (!source || !arg || source.startsWith('--') || arg.startsWith('--') || settings.length)
+      throw new TypeError(upgradeUsage)
+    const layers: string[] = []
+    for (let i = 3; i < args.length; i += 2) {
+      const layer = args[i + 1]
+      if (args[i] !== '--layer' || !layer || layer.startsWith('--')) throw new TypeError(upgradeUsage)
+      layers.push(layer)
+    }
+    const { checkSaveUpgrade } = await import('./upgrade-check.ts')
+    return checkSaveUpgrade(source, arg, layers)
+  }
+  const placementUsage = 'worldpack editor item-placement <pack> [request.json]'
+  const exitsUsage = 'worldpack editor location-exits <pack> [request.json]'
+  if (command === 'location-exits' && source === '--help')
+    return {
+      usage: exitsUsage,
+      description:
+        '只读预览单向出口。省略请求列出全部地点。传 id 读取单个地点，用 exits 指定可到达的地点 ID，[] 禁止普通移动离开，null 解除限制。将 saveRequest 单独交给 record-save 保存。',
+      example: { id: 'location:start', exits: ['location:library'] },
+    }
+  const templateUsage = 'worldpack editor item-template-save <pack> <request.json>'
+  if (command === 'item-template-save' && source === '--help')
+    return {
+      usage: templateUsage,
+      description:
+        '从现有物品创建新模板。传 id、templateId 和 records 中该物品的 values 作为 base。仅复制名称、种类和容器状态，已有模板不会被覆盖。',
+    }
+  if (command === 'item-placement' && source === '--help')
+    return {
+      usage: placementUsage,
+      description:
+        '只读预览开局物品。characterId 会附加观察依据，作者输出仍包含隐藏物品。用 id 选择物品，或提供 base: null 和 values 创建草稿。确认后将 saveRequest 单独交给 record-save。',
+      examples: [
+        { characterId: 'character:player' },
+        { id: 'entity:key', values: { containerId: 'entity:box' } },
+        { base: null, values: { kind: 'box', access: 'closed-transparent', holderId: 'character:player' } },
+      ],
+      fields:
+        'values 可写 name、kind、locationId、holderId、containerId、access、templateId。指定 applyTemplate: true 套用模板字段。用 records 核对 ID 和枚举。',
+    }
   const assistantUsage =
     'worldpack editor assistant-capabilities <pack> [--query <text>] [--activity <key>] [--plugins <settings.json>]'
   if (command === 'assistant-capabilities') {
@@ -35,16 +95,27 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
     return queryAssistantCapabilities(source, query, activity)
   }
   const usage =
-    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] | capability-docs <pack> | capability-report <pack> | capability-check <pack> <previous.json> | create <new-dir> <opening.json> | world-setup/knowledge <pack> [request.json] | operation-grants/interactions-draft/interaction-script/interaction-preview/stage/stage-style/actor-tree/autonomy/reflection/communication/trpg/cards/plugin-requirements/pacing/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | operation-grants-save/interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-style-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/reflection-save/reflection-references/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/mode-references/plugin-requirements-save/pacing-save/pacing-references/cards-enable/cards-save/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/state-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
+    'worldpack editor serve [pack] [--no-open] | capabilities <pack> [id] [--include-gameplay] | capability-docs <pack> | capability-report <pack> | capability-check <pack> <previous.json> | create <new-dir> <opening.json> | world-setup/knowledge <pack> [request.json] | operation-grants/interactions-draft/interaction-script/interaction-preview/stage/stage-style/actor-tree/autonomy/reflection/communication/trpg/cards/plugin-requirements/pacing/gameplay/plugin-configs/scripts/activity-pages/overview/activity-references/open/records/pack-flow/event-candidates/knowledge-fields/knowledge-candidates/presets/preset-candidates/preset-validate <pack> | operation-grants-save/interaction-script-save/interaction-script-draft/interaction-script-assist/stage-save/stage-style-save/stage-candidates/stage-art-import/stage-art-preview/autonomy-enable/autonomy-save/reflection-save/reflection-references/communication-enable/communication-save/world-setup-save/world-setup-candidates/mode-candidates/mode-references/plugin-requirements-save/pacing-save/pacing-references/cards-enable/cards-save/trpg-enable/trpg-save/plugin-config-save/item-uses/item-actions-save/rpg-cue-candidates/rpg-cue-play/rpg-journey-play/rpg-item-play/rpg-exit-play/rpg-enable/rpg-save/rpg-play/rpg-preview/script-read/script-save/script-assist/ruling-candidates/activity-page-candidates/activity-page-save/activity-page-import/activity-page-preview/preset-save/preset-assist/preset-play/preset-sample/preset-references/knowledge-save/knowledge-budget/knowledge-condition/event-references/knowledge-references/knowledge-assist/knowledge-play/save/play/assist/rule-save/rule-assist/rule-candidates/rule-references/state-references/rule-play/record-save/place-character/location-opening-active/interactions-draft-save/interactions-eject/location-opening-save/record-assist/candidates/references/opening <pack> <request.json> | export <pack> <new-dir>'
   if (!command || command === '--help')
     return {
       usage:
         assistantUsage +
         ' | ' +
+        savedActionsUsage +
+        ' | ' +
+        upgradeUsage +
+        ' | ' +
         usage +
+        ' | ' +
+        placementUsage +
+        ' | ' +
+        exitsUsage +
+        ' | ' +
+        templateUsage +
+        ' | worldpack editor operation-tool-guidance <pack>' +
         ' | tables/tests-book <pack> | tables-save/tables-preview/tests-save/tests-delete <pack> <request.json> | tests-run/interaction-preview <pack> [request.json] | tests-export <pack> <new-dir> [--plugins <settings.json>]',
     }
-  if (extra) throw new TypeError(usage)
+  if (extra && command !== 'capabilities') throw new TypeError(usage)
   if (
     (command === 'serve' && (arg === undefined || arg === '--no-open')) ||
     (command === 'interaction-preview' && source) ||
@@ -97,7 +168,21 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
     return { closed: true }
   }
   if (!source) throw new TypeError(usage)
-  if (command === 'capabilities') return editorCommand(source, { operation: command, id: arg })
+  if (command === 'capabilities') {
+    let id: string | undefined
+    let includeGameplayDeclarations = false
+    for (const option of args.slice(2)) {
+      if (option === '--include-gameplay' && !includeGameplayDeclarations) {
+        includeGameplayDeclarations = true
+      } else if (!option.startsWith('--') && id === undefined) id = option
+      else throw new TypeError(usage)
+    }
+    return editorCommand(source, {
+      operation: command,
+      ...(id === undefined ? {} : { id }),
+      ...(includeGameplayDeclarations ? { includeGameplayDeclarations: true } : {}),
+    })
+  }
   if (command === 'capability-docs' || command === 'capability-report' || command === 'capability-check') {
     if (args.length !== (command === 'capability-check' ? 3 : 2)) throw new TypeError(usage)
     const book = await projectCapabilities(source)
@@ -130,6 +215,7 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
       'stage-style',
       'interaction-script',
       'operation-grants',
+      'operation-tool-guidance',
       'interactions-draft',
       'event-candidates',
       'world-setup',
@@ -147,6 +233,8 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
       'activity-references',
       'open',
       'records',
+      'location-exits',
+      'item-placement',
       'pack-flow',
       'knowledge',
       'knowledge-fields',
@@ -243,6 +331,9 @@ async function executeEditorCli(args: string[], settings: readonly HostPluginSet
       'knowledge-assist',
       'knowledge-play',
       'record-save',
+      'location-exits',
+      'item-template-save',
+      'item-placement',
       'location-opening-save',
       'record-assist',
       'candidates',

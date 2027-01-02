@@ -9,7 +9,18 @@ import VariableFields from './VariableFields.vue'
 import ScalarField from './ScalarField.vue'
 import ConditionBuilder from './ConditionBuilder.vue'
 import { toolNamePattern } from '@perspectra/host/editor/activity-references'
-import { scopes, tools, defaultAccessLabel, setTool, setToolText, setAvailability } from './operation-model.ts'
+import {
+  scopes,
+  tools,
+  defaultAccessLabel,
+  defaultToolGuidance,
+  hasToolNameConflict,
+  setTool,
+  setToolText,
+  setAvailability,
+  toolGuidance,
+  toolNameConflictGuidance,
+} from './operation-model.ts'
 const props = defineProps<{
   project: EditorProject
   draft: InteractionsDraft
@@ -61,6 +72,10 @@ onMounted(async () => {
 const rows = computed(() => props.draft[tab.value] ?? [])
 const current = computed(() => rows.value[index.value])
 const action = computed(() => (tab.value === 'interactions' ? props.draft.interactions[index.value] : undefined))
+const toolNameConflict = computed(() => {
+  const selected = action.value
+  return !!selected && hasToolNameConflict(props.draft.interactions, selected)
+})
 const lock = computed(() => (tab.value === 'travelLocks' ? props.draft.travelLocks[index.value] : undefined))
 // Imported v1 drafts keep their own declarations. Shared references only carry the original key.
 const candidates = computed(() => {
@@ -343,7 +358,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                   action.availability?.scope === 'activity' ? '只能在活动内执行。' : '普通世界的操作也能在活动中复用。'
                 }}保存后，在活动画布的选项里选择「绑定操作」。{{
                   action.availability?.access === 'assigned'
-                    ? '须为执行者授权，也可在「角色与认知」的「操作授权」中查看。'
+                    ? '须为执行者授权，也可在角色档案的「操作授权」中查看。'
                     : ''
                 }}
               </small>
@@ -376,6 +391,7 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                   <option v-for="tool in tools" :key="tool.id" :value="tool.id">{{ tool.label }}</option>
                 </select>
               </label>
+              <small>{{ toolGuidance[action.tool?.presentation ?? ''] ?? defaultToolGuidance }}</small>
               <template v-if="action.tool">
                 <label
                   >工具名称<input
@@ -387,6 +403,12 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                 <small v-if="action.tool.name && !toolNamePattern.test(action.tool.name)" role="alert"
                   >工具名称应以英文字母或下划线开头，仅用英文字母、数字、下划线或连字符，最多 64 个字符。</small
                 >
+                <small>操作 ID「{{ action.id }}」用于定位这项操作；这里填写的是模型工具名，不会更改操作 ID。</small>
+                <small>{{ toolNameConflictGuidance }}</small>
+                <small v-if="toolNameConflict" role="status"
+                  >当前草稿中另一项操作也填写了此工具名。运行时会移除冲突的具名快捷入口，可为它改用唯一名称，或通过
+                  interact 选择当前候选。</small
+                >
                 <label
                   >工具说明<textarea
                     :value="action.tool.description"
@@ -394,7 +416,6 @@ const value = (e: Event) => (e.target as HTMLInputElement).value
                     @input="setToolText(action, 'description', value($event))"
                   />
                 </label>
-                <small>工具名称只影响模型展示。协议不支持时可回退为通用交互。</small>
               </template>
             </details>
             <details open>

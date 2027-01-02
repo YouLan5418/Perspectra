@@ -320,6 +320,8 @@ defineExpose({
   flush,
   locate,
   debug,
+  debugging,
+  leave,
   focusedLab: computed(() => !!lab.value?.maximized),
   focusedBar: computed(() => (lab.value?.maximized ? lab.value.labHeader : undefined)),
   restoreLayout() {

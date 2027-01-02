@@ -63,7 +63,7 @@ async function saveTrial() {
       '已保存「' + scenario.title + '」 · 回跑' + outcomes[row.status],
       ...report.diagnostics.map(d => d.message),
       ...row.assertions.filter(a => !a.ok).map(a => a.message),
-      '可在「测试」中继续编辑。',
+      '可在「调试 → 自动化测试」中继续编辑。',
     ])
   } catch (e) {
     emit('error', (e as Error).message)

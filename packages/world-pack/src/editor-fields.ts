@@ -203,11 +203,22 @@ export const fields: Record<RecordKind, WorldField[]> = {
     { key: 'portrayal.summary', label: '人设摘要', long: true },
     { key: 'portrayal.speakingStyle', label: '说话风格', long: true },
   ],
-  location: [{ key: 'name', label: '地点名', required: true }],
+  location: [
+    { key: 'name', label: '地点名', required: true },
+    { key: 'exits', label: '地点出口', reference: 'location', many: true },
+  ],
   item: [
     { key: 'name', label: '物品名' },
     { key: 'kind', label: '物品种类', required: true },
     { key: 'locationId', label: '起始地点', required: true, reference: 'location' },
+    { key: 'holderId', label: '初始保管人', reference: 'character' },
+    { key: 'containerId', label: '上层容器', reference: 'item' },
+    {
+      key: 'access',
+      label: '容器状态',
+      choices: ['', 'closed-opaque', 'open-opaque', 'closed-transparent', 'open-transparent'],
+    },
+    { key: 'templateId', label: '物品模板' },
   ],
   scene: [
     { key: 'lifecycle', label: '开局状态', required: true, choices: ['created', 'active', 'closed'] },
@@ -217,6 +228,10 @@ export const fields: Record<RecordKind, WorldField[]> = {
   slot: [{ key: 'characterId', label: '玩家角色', required: true, reference: 'character' }],
 }
 export const choiceNames: Record<string, string> = {
+  'closed-opaque': '关闭 · 不透明',
+  'open-opaque': '打开 · 不透明',
+  'closed-transparent': '关闭 · 透明',
+  'open-transparent': '打开 · 透明',
   manual: '玩家控制',
   scripted: '角色自主',
   created: '尚未启用',
@@ -232,12 +247,15 @@ export function recordKind(v: unknown): RecordKind {
   return v as RecordKind
 }
 export function initialValues(kind: RecordKind): Values {
-  return Object.fromEntries(fields[kind].map(f => [f.key, f.many ? [] : (f.choices?.[0] ?? '')]))
+  // The empty string omits exits. An explicit [] closes all ordinary outbound movement.
+  return Object.fromEntries(fields[kind].map(f => [f.key, f.many && f.key !== 'exits' ? [] : (f.choices?.[0] ?? '')]))
 }
 export function referenceCandidates(records: WorldRecord[], kind: RecordKind, key: string) {
   const field = fields[kind].find(f => f.key === key)
   if (!field?.reference) throw new TypeError('字段不接受记录引用')
-  return records.filter(r => r.kind === field.reference)
+  return records.filter(
+    r => r.kind === field.reference && (kind !== 'item' || key !== 'containerId' || !!r.values.access),
+  )
 }
 export function openScenesByLocation(records: WorldRecord[]) {
   const groups = new Map<string, WorldRecord[]>()

@@ -91,6 +91,8 @@ const compositions = new Set(
 const browserExports = new Set([
   '@perspectra/host/editor/activity-references',
   '@perspectra/host/editor/rpg-cues',
+  '@perspectra/host/editor/item-placement',
+  '@perspectra/host/editor/operation-tool-guidance',
   '@perspectra/host/play-settings',
   '@perspectra/host/plugin-settings',
   '@perspectra/world-pack/editor-fields',

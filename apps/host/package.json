@@ -10,6 +10,8 @@
     "./simulation": "./src/simulation/simulation.ts",
     "./editor/activity-references": "./src/editor/activity-references.ts",
     "./editor/rpg-cues": "./src/editor/rpg-cues.ts",
+    "./editor/item-placement": "./src/editor/item-placement.ts",
+    "./editor/operation-tool-guidance": "./src/editor/operation-tool-guidance.ts",
     "./play-settings": "./src/play-settings.ts",
     "./plugin-settings": "./src/host-plugin-settings.ts"
   },

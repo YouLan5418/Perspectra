@@ -80,6 +80,76 @@ interface Context {
   gameplay: { definition: ContentGameplay; source: CapabilitySource }[]
 }
 
+export interface GameplayModuleDeclarationSummary {
+  id: string
+  version: string
+  sourceId: string
+  requiredServices: string[]
+  components: {
+    key: string
+    label: string
+    scope: 'entity' | 'location'
+    type: string
+    templateIds?: string[]
+    entityIds?: string[]
+    locationIds?: string[]
+    alwaysKnown: boolean
+    playerTruth: boolean
+  }[]
+  timeHooks: { id: 'onCycleEnd' | 'onTimeElapsed'; title: string }[]
+  physicalEffects?: {
+    characters: string[]
+    entities: string[]
+    containers?: string[]
+    createTemplates?: string[]
+    removeEntities?: string[]
+    removeTemplates?: string[]
+  }
+}
+
+/** Project only static, already-selected gameplay declarations. Never invoke callbacks or include config/schema values. */
+function gameplayModuleSummary(
+  definition: ContentGameplay,
+  source: CapabilitySource,
+): GameplayModuleDeclarationSummary {
+  const rights = definition.physicalEffects
+  return {
+    id: definition.id,
+    version: definition.version,
+    sourceId: source.id,
+    requiredServices: [...definition.requiredServices],
+    components: (definition.components ?? []).map(component => ({
+      key: component.key,
+      label: component.label,
+      scope: component.scope,
+      type: component.type,
+      ...(component.templateIds === undefined ? {} : { templateIds: [...component.templateIds] }),
+      ...(component.entityIds === undefined ? {} : { entityIds: [...component.entityIds] }),
+      ...(component.locationIds === undefined ? {} : { locationIds: [...component.locationIds] }),
+      alwaysKnown: component.alwaysKnown === true,
+      playerTruth: component.playerTruth === true,
+    })),
+    timeHooks: [
+      ...(typeof definition.onCycleEnd === 'function' ? [{ id: 'onCycleEnd' as const, title: '周期结束处理' }] : []),
+      ...(typeof definition.onTimeElapsed === 'function'
+        ? [{ id: 'onTimeElapsed' as const, title: '时间推进与到期处理' }]
+        : []),
+    ],
+    ...(rights === undefined
+      ? {}
+      : {
+          physicalEffects: {
+            characters: [...rights.characters],
+            entities: [...rights.entities],
+            ...(rights.containers === undefined ? {} : { containers: [...rights.containers] }),
+            ...(rights.createTemplates === undefined ? {} : { createTemplates: [...rights.createTemplates] }),
+            ...(rights.removeEntities === undefined ? {} : { removeEntities: [...rights.removeEntities] }),
+            ...(rights.removeTemplates === undefined ? {} : { removeTemplates: [...rights.removeTemplates] }),
+          },
+        }),
+  }
+}
+
 function registerStatuses(
   { root, pack, content, registry, gameplay, draft, edits, consumers }: Context,
   project?: EditorProject,
@@ -711,6 +781,7 @@ export async function capabilityContent(
       interactionParameters,
       products,
       declarations,
+      gameplayModules: context.gameplay.map(({ definition, source }) => gameplayModuleSummary(definition, source)),
     }
   } finally {
     content?.close()

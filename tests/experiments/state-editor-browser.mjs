@@ -31,7 +31,10 @@ let server,
   phase = 'fixture',
   summary
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
-const tab = name => button(page.locator('nav[aria-label="工作区"]'), name).click()
+async function openRules(name) {
+  await button(page.locator('nav[aria-label="工作区"]'), '规则').click()
+  await button(page.locator('nav[aria-label="层级大纲"]'), name).click()
+}
 const form = () => page.locator('.managed-view .studio-inspector')
 const condition = () => form().getByLabel('条件', { exact: true })
 const screenshot = async name => page.screenshot({ path: join(evidence, name + '.png') })
@@ -137,7 +140,7 @@ try {
     return route.abort()
   })
   await page.goto(server.url)
-  await tab('日常交互')
+  await openRules('日常交互')
   phase = 'conditions'
   await button(page, '新增日常交互').click()
   await form().getByLabel('标识', { exact: true }).fill(id)
@@ -146,7 +149,7 @@ try {
   assert(options.some(label => label.includes('world.' + other) && label.includes('限地点')))
   assert(options.some(label => label.includes('world.' + key)))
   await condition().selectOption('world/' + key)
-  await form().locator('.conditions select').nth(1).selectOption('true')
+  await form().getByRole('checkbox', { name: '条件等于' }).check()
   phase = 'effect'
   await button(form(), '添加效果').click()
   await form().getByLabel('效果类型').selectOption('set-world-var')
@@ -165,7 +168,7 @@ try {
   await button(page, '新增地点通行锁').click()
   await form().getByLabel('终点').selectOption('location:start')
   await condition().selectOption('world/' + other)
-  await form().locator('.conditions select').nth(1).selectOption('true')
+  await form().getByRole('checkbox', { name: '条件等于' }).check()
   await screenshot('travel')
   phase = 'save'
   const { draft } = await action('interactions-draft-save', () => button(page, '保存并预检').click())
@@ -174,8 +177,26 @@ try {
   assert.equal(draft.travelLocks[0].condition.ref, other)
   assert(!draft.variables?.length)
   assert.deepEqual(JSON.parse(readFileSync(join(pack, 'creator-interactions.json'), 'utf8')), draft)
+  phase = 'state hub'
+  await openRules('统一状态中心')
+  const evidencePanel = page.locator('#studio-evidence')
+  await page.getByLabel('状态作用域').selectOption('local')
+  await page.getByLabel('搜索状态').fill('stamps')
+  await page.locator('.state-list button').filter({ hasText: '本人盖章' }).click()
+  await evidencePanel.getByText('activity.booth.private.stamps', { exact: true }).waitFor()
+  await screenshot('state-hub')
+  await button(page, '钉住全部状态').click()
+  await page.locator('.state-pin').filter({ hasText: 'world.' + key }).waitFor()
+  await button(page, '当前因果').click()
+  await button(evidencePanel, '打开活动画布').click()
+  const variable = page.locator('.activity-editor .variable-form')
+  await variable.waitFor()
+  assert.equal(await variable.getByPlaceholder('porch-light').inputValue(), 'stamps')
+  await page.locator('.state-pin').filter({ hasText: 'world.' + key }).waitFor()
+  await button(variable, '取消').click()
+  await button(page, '取消钉住').click()
   phase = 'references'
-  await tab('规则与玩法')
+  await openRules('世界变量')
   await page.locator('.rule-desk code').waitFor()
   const report = await compareReferences(key)
   assert.deepEqual(report.references.map(r => r.section + '/' + r.access).sort(), [
@@ -217,7 +238,7 @@ try {
   await screenshot('local-references')
   phase = 'reopen'
   await page.reload()
-  await tab('日常交互')
+  await openRules('日常交互')
   await condition().waitFor()
   assert.equal(await condition().inputValue(), 'world/' + key)
   await page
@@ -225,7 +246,7 @@ try {
     .getByRole('button', { name: /^地点通行锁 ·/ })
     .click()
   assert.equal(await condition().inputValue(), 'world/' + other)
-  await tab('规则与玩法')
+  await openRules('世界变量')
   await page.locator('.rule-desk code').waitFor()
   await compareReferences(key)
   const lock = await compareReferences(other)
