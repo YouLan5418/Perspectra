@@ -421,7 +421,11 @@ export class WorldEventRuntime {
     const record = readRuntimeManifest(this.store, this.address)
     if (!record) return false
     const manifest = record.manifest
-    const events = this.store.readEventsRange(this.address, 0, head.headSeq, ['status.updated', 'action.resolved'])
+    const events = this.store.readEventsRange(this.address, 0, head.headSeq, [
+      'external-action.recorded',
+      'status.updated',
+      'action.resolved',
+    ])
     return receiptTarget({ manifest, events }, this.address, capability, actionId, activityId) !== undefined
   }
   async submitExternalActionReceipt(

@@ -1528,14 +1528,18 @@ export class ActivityRuntime {
     } else {
       if (data.quickOperation === undefined && this.#rules.operations.filter(op => op.quick).length !== 1)
         throw new TypeError('无法确定原快捷操作，请在当前活动中继续。')
-      const later = store.readEventsRange(this.address, prior.seq, head, ['action.resolved', 'status.updated'])
+      const later = store.readEventsRange(this.address, prior.seq, head, [
+        'action.resolved',
+        'status.updated',
+        'player-turn.recorded',
+      ])
       if (
         later.some(
           e =>
             e.transactionId !== prior.transactionId &&
             (e.eventType === 'action.resolved'
               ? object(e.data).sourceRole === 'player'
-              : object(object(e.data).source).kind === 'round'),
+              : e.eventType === 'player-turn.recorded' || object(object(e.data).source).kind === 'round'),
         )
       )
         throw new TypeError('快捷操作所在的玩家回合已结束。')

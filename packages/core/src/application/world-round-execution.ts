@@ -33,6 +33,7 @@ import {
 } from './deferred-state.ts'
 import { hasProjection, inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
+import { isRuntimeEvent } from '../store/runtime-events.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
 export interface WorldRoundSnapshot {
@@ -479,7 +480,7 @@ export function validateWorldRoundEffects(
     throw new TypeError('round effects require events and an authority object')
   const allowed = new Set(snapshot.manifest.registries.events.definitions.map(row => `${row.name}@${row.version}`))
   for (const event of effects.events)
-    if (!allowed.has(`${event.eventType}@${event.eventVersion}`))
+    if (!isRuntimeEvent(event) && !allowed.has(`${event.eventType}@${event.eventVersion}`))
       throw new TypeError('event is not declared by the world')
   const characters = new Set(snapshot.manifest.characters.map(row => String(row.characterId)))
   assertPhysicalEffects({

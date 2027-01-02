@@ -90,12 +90,15 @@ export function sceneAccess(
         switch (eventType) {
           case 'character.speak':
             return canSpeak && data.characterId === actorId && localRecipients(data.addresseeIds)
+          case 'external-action.recorded':
+            return false
           case 'status.updated':
             return (
               isJsonObject(data.source) &&
               data.source.kind === 'operation' &&
               data.source.actorId === actorId &&
-              !data.externalQueue &&
+              data.externalQueue === undefined &&
+              data.externalCompletion === undefined &&
               Array.isArray(data.changes) &&
               !data.changes.length &&
               Array.isArray(data.reveals) &&

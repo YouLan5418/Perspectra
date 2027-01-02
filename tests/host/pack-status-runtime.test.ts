@@ -921,6 +921,17 @@ it('retains one durable round for action plus speech with no status module, incl
       const events = store.readEvents(runtime.address)
       const player = events.filter(e => e.eventType === 'action.resolved' && object(e.data).sourceRole === 'player')
       expect(player.every(e => object(e.data).accepted === true)).toBe(true)
+      expect(events.filter(e => e.eventType === 'player-turn.recorded').map(e => e.data)).toEqual([
+        { round: 1, cycleId: expect.any(String) },
+      ])
+      expect(
+        events.filter(e => e.eventType === 'status.updated' && object(object(e.data).source).kind === 'round'),
+      ).toEqual([])
+      expect(excerptRoundStarts(events)).toHaveLength(player.length - 1)
+      expect(
+        pacingHistory(events, events.at(-1)!.seq, { managedActivities: [], progress: { statuses: [], activities: [] } })
+          .round,
+      ).toBe(player.length - 1)
       return { actions: player.length, round: playerRoundNumber(events, events.at(-1)!.seq, false).round }
     } finally {
       store.close()
@@ -1260,10 +1271,13 @@ it('a line-and-action turn counts as one round for the round hook, also when the
   const conditional = await fixture('ollama', 'conditionalHook')
   await conditional.runtime.perform(buy(20), line)
   await conditional.runtime.submit(speak('再逛逛。'))
-  expect(rounds(conditional)).toEqual([
-    [1, []],
-    [2, [{ holderId: null, key: 'time', value: 2 }]],
-  ])
+  expect(
+    conditional
+      .events()
+      .filter(e => e.eventType === 'player-turn.recorded')
+      .map(e => e.data),
+  ).toEqual([{ round: 1, cycleId: expect.any(String) }])
+  expect(rounds(conditional)).toEqual([[2, [{ holderId: null, key: 'time', value: 2 }]]])
 }, 90_000)
 
 it('author operations change how an item looks and who holds it, through the same adjudicated commit', async () => {

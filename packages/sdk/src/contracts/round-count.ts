@@ -11,6 +11,17 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 function roundSource(event: RoundCountEvent): Record<string, unknown> | undefined {
+  if (event.eventType === 'player-turn.recorded') {
+    const data = record(event.data)
+    if (
+      typeof data.round !== 'number' ||
+      !Number.isSafeInteger(data.round) ||
+      data.round < 0 ||
+      (data.pause !== undefined && data.pause !== true)
+    )
+      throw new TypeError('回合记录损坏')
+    return data
+  }
   if (event.eventType !== 'status.updated') return undefined
   const data = record(event.data)
   if (!Array.isArray(data.changes) || !Array.isArray(data.reveals)) throw new TypeError('状态事件损坏')

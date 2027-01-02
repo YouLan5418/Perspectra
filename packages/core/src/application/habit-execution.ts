@@ -194,6 +194,7 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
       )
       return false
     }
+    if (resolution.events.some(row => row.eventType === 'external-action.recorded')) return false
     // A trusted binding may only affect the named object, never a second role, speech or an activity.
     if (action.actionType === 'move') {
       if (
@@ -221,7 +222,8 @@ function adjudicate(input: Input, snapshot: WorldRoundSnapshot, owner: string, a
             data.changes.length === 0 &&
             Array.isArray(data.reveals) &&
             data.reveals.length === 0 &&
-            data.externalQueue === undefined
+            data.externalQueue === undefined &&
+            data.externalCompletion === undefined
           )
         }
         return (

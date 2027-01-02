@@ -259,18 +259,36 @@ export function acceptExternalTerminal(
   ).run(worldJsonText(terminal), fingerprint, source, settlement, settlement === 'pending' ? 1 : 0, key, actionId)
   return 'recorded'
 }
+function externalRecord(event: WorldEventDraft): WorldJsonObject | undefined {
+  const data = event.data as WorldJsonObject
+  if (event.eventType === 'external-action.recorded' && event.eventVersion === 1) return data
+  if (event.eventType !== 'status.updated') return undefined
+  // 旧档将主体和操作放在状态来源里，印章只记录派发信息。
+  const source = data.source as WorldJsonObject
+  if (source?.kind !== 'operation' || typeof source.actorId !== 'string' || typeof source.operation !== 'string')
+    return undefined
+  const queue = data.externalQueue as WorldJsonObject | undefined
+  const completion = data.externalCompletion as WorldJsonObject | undefined
+  if (queue?.kind === 'host.queued-external-action/v1')
+    return { ...queue, kind: 'queued', actorId: source.actorId, operation: source.operation }
+  if (completion?.kind === 'host.completed-external-action/v1')
+    return { ...completion, kind: 'completed', actorId: source.actorId, operation: source.operation }
+  return undefined
+}
+
 /** Only the original Core round can commit an async reservation or inline completion. */
 export function recordCommittedExternalActions(
   db: DatabaseSync,
-  key: string,
+  address: WorldAddress,
   events: readonly WorldEventDraft[],
 ): void {
-  // A local interaction can legitimately reuse an uncommitted request key. Only a matching
-  // Host stamp and accepted action in this very transaction can advance its device ledger.
+  // 本地操作可能重用未提交的请求号。仅同批获准的交互可入账，同一行动以正式记录为准。
   const accepted = new Map<string, string>()
+  const recorded = new Set<string>()
   for (const event of events) {
-    if (event.eventType !== 'action.resolved') continue
     const row = event.data as WorldJsonObject
+    if (event.eventType === 'external-action.recorded' && typeof row.actionId === 'string') recorded.add(row.actionId)
+    if (event.eventType !== 'action.resolved') continue
     if (
       row.actionType === 'interact' &&
       row.accepted === true &&
@@ -281,17 +299,15 @@ export function recordCommittedExternalActions(
   }
   if (!accepted.size) return
   for (const event of events) {
-    if (event.eventType !== 'status.updated') continue
-    const data = event.data as WorldJsonObject
-    const source = data.source as WorldJsonObject
-    const stamp = (data.externalQueue ?? data.externalCompletion) as WorldJsonObject | undefined
+    const stamp = externalRecord(event)
     if (
       !stamp ||
       typeof stamp.actionId !== 'string' ||
-      source?.kind !== 'operation' ||
-      typeof source.operation !== 'string' ||
-      typeof source.actorId !== 'string' ||
-      accepted.get(stamp.actionId) !== source.actorId ||
+      (event.eventType === 'status.updated' && recorded.has(stamp.actionId)) ||
+      stamp.branchId !== address.branchId ||
+      typeof stamp.operation !== 'string' ||
+      typeof stamp.actorId !== 'string' ||
+      accepted.get(stamp.actionId) !== stamp.actorId ||
       typeof stamp.method !== 'string' ||
       typeof stamp.capability !== 'string' ||
       typeof stamp.version !== 'string' ||
@@ -301,20 +317,20 @@ export function recordCommittedExternalActions(
     const match =
       ' WHERE address_key=? AND action_id=? AND actor_id=? AND operation=? AND capability=? AND method=? AND version=? AND activity_id IS ?'
     const params = [
-      key,
+      worldAddressKey(address),
       stamp.actionId,
-      source.actorId,
-      source.operation,
+      stamp.actorId,
+      stamp.operation,
       stamp.capability,
       stamp.method,
       stamp.version,
       stamp.activityId ?? null,
     ]
-    if (stamp.kind === 'host.queued-external-action/v1' && data.externalQueue)
+    if (stamp.kind === 'queued')
       db.prepare("UPDATE external_action_intents SET dispatch='queued'" + match + " AND dispatch='intent'").run(
         ...params,
       )
-    else if (stamp.kind === 'host.completed-external-action/v1' && data.externalCompletion)
+    else if (stamp.kind === 'completed')
       db.prepare(
         "UPDATE external_action_intents SET settlement='settled',error_code=NULL" +
           match +

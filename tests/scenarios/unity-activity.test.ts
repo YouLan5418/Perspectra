@@ -81,7 +81,9 @@ it.skipIf(!executable)(
       expect(JSON.stringify(offline.body)).toContain('外部程序已拒绝')
       expect(await inspect()).toMatchObject({ online: false, queueRequests: 0, alignCount: 0, sealCount: 0 })
       expect(
-        events().some(row => row.eventType === 'status.updated' && 'externalQueue' in (row.data as WorldJsonObject)),
+        events().some(
+          row => row.eventType === 'external-action.recorded' && (row.data as WorldJsonObject).kind === 'queued',
+        ),
       ).toBe(false)
 
       await lab.control('link', { online: true })

@@ -191,10 +191,25 @@ it('admits only the correct queued action, persists a private terminal result ac
     .events()
     .find(event => event.eventType === 'action.resolved' && (event.data as WorldJsonObject).actionId === queued)
   expect(action?.data).toMatchObject({ accepted: true, actorId: player })
-  expect(
-    f.events().find(event => event.transactionId === action?.transactionId && event.eventType === 'status.updated')
-      ?.data,
-  ).toMatchObject({ changes: [], externalQueue: { actionId: queued, capability: 'demo-device', method: 'queue' } })
+  const records = f.events().filter(event => event.eventType === 'external-action.recorded')
+  const common = { branchId: f.runtime.address.branchId, actorId: player, capability: 'demo-device', version: '0.1.0' }
+  expect(records.map(event => event.data)).toEqual([
+    { ...common, kind: 'completed', actionId: completed, operation: 'greetings-confirm', method: 'confirm' },
+    { ...common, kind: 'queued', actionId: queued, operation: 'greetings-queue', method: 'queue', allowWake: true },
+  ])
+  expect(records[1]?.transactionId).toBe(action?.transactionId)
+  const statuses = f.events().filter(event => event.eventType === 'status.updated')
+  expect(statuses.find(event => event.transactionId === action?.transactionId)?.data).toMatchObject({ changes: [] })
+  for (const event of statuses) {
+    expect(event.data).not.toHaveProperty('externalQueue')
+    expect(event.data).not.toHaveProperty('externalCompletion')
+  }
+  expect(f.runtime.externalActionLedger()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ actionId: completed, settlement: 'settled' }),
+      expect.objectContaining({ actionId: queued, dispatch: 'queued' }),
+    ]),
+  )
   expect(f.inFlightResults).toEqual([{ admission: 'busy' }])
   expect(counterWrites()).toEqual(beforeQueue)
   await expect(f.submit(completed, 'applied', marker)).resolves.toEqual({ admission: 'unavailable' })
@@ -279,12 +294,8 @@ it('does not enroll a queued method that the author did not allow', async () => 
   expect(
     f
       .events()
-      .find(
-        event =>
-          event.eventType === 'status.updated' &&
-          ((event.data as WorldJsonObject).externalQueue as WorldJsonObject | undefined)?.actionId === id,
-      ),
-  ).toMatchObject({ data: { changes: [], externalQueue: { actionId: id, method: 'confirm', allowWake: false } } })
+      .find(event => event.eventType === 'external-action.recorded' && (event.data as WorldJsonObject).actionId === id),
+  ).toMatchObject({ data: { kind: 'queued', actionId: id, method: 'confirm', allowWake: false } })
   expect(f.runtime.externalActionLedger().find(action => action.actionId === id)).toMatchObject({
     dispatch: 'queued',
     asyncReceipt: false,

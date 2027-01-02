@@ -171,7 +171,7 @@ export function readStoryExcerpt(root: string, instanceId: string, options: Exce
       .prepare(
         `SELECT seq,transaction_id,event_type,CASE
         WHEN event_type='observation.upsert' AND json_extract(data_json,'$.value.observerId')=? THEN data_json
-        WHEN event_type IN ('action.resolved','activity.updated','status.updated')
+        WHEN event_type IN ('action.resolved','activity.updated','status.updated','player-turn.recorded')
           OR event_type GLOB 'scene.*' OR event_type GLOB 'visibility.*' OR event_type IN
           ('character.upsert','character.created','character.moved','character.lifecycle-changed') THEN data_json
         ELSE '{}' END AS data_json

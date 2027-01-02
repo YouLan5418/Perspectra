@@ -1949,11 +1949,16 @@ export class WorldHostCore implements HostRuntime {
     const rows = this.#refreshStore.readEventsRange(address, start, this.#refreshStore.head(address).headSeq, [
       'action.resolved',
       'status.updated',
+      'player-turn.recorded',
     ])
     const transactions = new Set<string>()
     for (const row of rows) {
       const data = row.data as WorldJsonObject
-      if (row.eventType === 'status.updated' && (data.source as WorldJsonObject).kind === 'round') return
+      if (
+        row.eventType === 'player-turn.recorded' ||
+        (row.eventType === 'status.updated' && (data.source as WorldJsonObject).kind === 'round')
+      )
+        return
       if (row.eventType === 'action.resolved' && data.sourceRole === 'player') transactions.add(row.transactionId)
     }
     if (transactions.size < 2) return
@@ -1968,9 +1973,9 @@ export class WorldHostCore implements HostRuntime {
             return {
               events: [
                 {
-                  eventType: 'status.updated',
+                  eventType: 'player-turn.recorded',
                   eventVersion: 1,
-                  data: { source: { kind: 'round', round }, changes: [], reveals: [] },
+                  data: { round, cycleId },
                 },
               ],
               authority: { source: 'player-turn', cycleId, transactions: [...transactions] },

@@ -53,6 +53,7 @@ export function excerptRoundStarts(events: readonly ExcerptEvent[], unsealedLive
         }
       }
       if (event.eventType === 'status.updated' && obj(data.source).kind === 'round') marker = obj(data.source)
+      if (event.eventType === 'player-turn.recorded') marker = data
       if (event.eventType === 'activity.updated' && typeof data.requestId === 'string') {
         const activity = obj(data.state).id
         if (data.operation === 'start') {

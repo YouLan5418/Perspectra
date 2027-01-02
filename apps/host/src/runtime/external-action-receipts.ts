@@ -3,7 +3,7 @@ import { canonicalizeWorldJson, hashWorldJson } from '@perspectra/sdk/contracts'
 import type { ExternalActionEntry } from '@perspectra/core/store'
 import { validateReceiptData, type AsyncReceiptPolicy, type BoundReceiptSource } from '../host-capabilities.ts'
 import type { CapabilityActionReceipt } from '@perspectra/sdk'
-import type { WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
+import type { RulebookEvent, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import type { ExternalQueueStamp } from './pack-modules.ts'
 
 /** Binding is to the original activity instance and its current participants, not to an old turn number. */
@@ -78,23 +78,44 @@ export function receiptIntent(
   return source.methods.get(entry.method)
 }
 
+type QueuedAction = Pick<
+  ExternalActionEntry,
+  'actorId' | 'operation' | 'actionId' | 'capability' | 'version' | 'method' | 'activityId'
+> & {
+  readonly branchId: string
+  readonly allowWake?: boolean
+}
+
+/** 新记录和旧档印章均绑定原操作，回执不能自行指定执行者。 */
+export function queuedAction(event: RulebookEvent): QueuedAction | undefined {
+  const data = event.data as WorldJsonObject
+  if (event.eventType === 'external-action.recorded') return data.kind === 'queued' ? (data as QueuedAction) : undefined
+  if (event.eventType !== 'status.updated') return undefined
+  const stamp = data.externalQueue as ExternalQueueStamp | undefined
+  const source = data.source as WorldJsonObject
+  if (
+    stamp?.kind !== 'host.queued-external-action/v1' ||
+    source?.kind !== 'operation' ||
+    typeof source.actorId !== 'string' ||
+    typeof source.operation !== 'string'
+  )
+    return undefined
+  return { ...stamp, actorId: source.actorId, operation: source.operation }
+}
+
 export function originCommitted(snapshot: WorldRoundSnapshot, entry: ExternalActionEntry): boolean {
   const queued = snapshot.events.find(event => {
-    if (event.seq <= entry.baseSeq || event.eventType !== 'status.updated') return false
-    const data = event.data as WorldJsonObject
-    const stamp = data.externalQueue as ExternalQueueStamp | undefined
-    const source = data.source as WorldJsonObject
+    if (event.seq <= entry.baseSeq) return false
+    const stamp = queuedAction(event)
     return (
-      stamp?.kind === 'host.queued-external-action/v1' &&
-      stamp.actionId === entry.actionId &&
+      stamp?.actionId === entry.actionId &&
       stamp.branchId === event.address.branchId &&
       stamp.capability === entry.capability &&
       stamp.version === entry.version &&
       stamp.method === entry.method &&
       stamp.activityId === entry.activityId &&
-      source?.kind === 'operation' &&
-      source.actorId === entry.actorId &&
-      source.operation === entry.operation
+      stamp.actorId === entry.actorId &&
+      stamp.operation === entry.operation
     )
   })
   if (!queued) return false
@@ -122,11 +143,9 @@ export function receiptTarget(
   | { readonly actorId: string; readonly method: string; readonly activityId?: string; readonly allowWake: boolean }
   | undefined {
   const rows = snapshot.events.filter(event => {
-    if (event.eventType !== 'status.updated') return false
-    const stamp = (event.data as WorldJsonObject).externalQueue as ExternalQueueStamp | undefined
+    const stamp = queuedAction(event)
     return (
-      stamp?.kind === 'host.queued-external-action/v1' &&
-      stamp.actionId === actionId &&
+      stamp?.actionId === actionId &&
       (activityId === undefined || stamp.activityId === activityId) &&
       stamp.branchId === address.branchId &&
       stamp.capability === source.id &&
@@ -135,10 +154,8 @@ export function receiptTarget(
     )
   })
   if (rows.length !== 1) return undefined
-  const row = rows[0]!,
-    status = row.data as WorldJsonObject
-  const stamp = status.externalQueue as ExternalQueueStamp
-  const statusSource = status.source as WorldJsonObject
+  const row = rows[0]!
+  const stamp = queuedAction(row)!
   const action = snapshot.events.find(
     event =>
       event.transactionId === row.transactionId &&
@@ -150,8 +167,7 @@ export function receiptTarget(
   const actorId = action?.actorId
   if (
     typeof actorId !== 'string' ||
-    statusSource?.kind !== 'operation' ||
-    statusSource.actorId !== actorId ||
+    stamp.actorId !== actorId ||
     !source.characters.includes(actorId) ||
     !snapshot.manifest.characters.some(c => c.characterId === actorId)
   )

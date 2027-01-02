@@ -66,7 +66,8 @@ export class PacingHistoryIndex {
     if (
       event.eventType !== 'action.resolved' &&
       event.eventType !== 'activity.updated' &&
-      event.eventType !== 'status.updated'
+      event.eventType !== 'status.updated' &&
+      event.eventType !== 'player-turn.recorded'
     )
       return
     const data = record(event.data)
@@ -96,6 +97,15 @@ export class PacingHistoryIndex {
         this.#progress = round
         this.#progressTransaction = transactionId
       }
+    } else if (event.eventType === 'player-turn.recorded') {
+      if (
+        typeof data.round !== 'number' ||
+        !Number.isSafeInteger(data.round) ||
+        data.round < 0 ||
+        (data.pause !== undefined && data.pause !== true)
+      )
+        throw new TypeError('回合记录损坏')
+      this.#recordRound(seq, data.round)
     } else if (event.eventType === 'status.updated') {
       if (!Array.isArray(data.changes) || !Array.isArray(data.reveals)) throw new TypeError('状态事件损坏')
       const source = record(data.source)

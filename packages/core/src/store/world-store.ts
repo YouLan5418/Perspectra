@@ -1,4 +1,5 @@
 import { readOutboxPayload } from './outbox-payload.ts'
+import { isRuntimeEvent } from './runtime-events.ts'
 import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
 import { packRecord, sqliteFilePath, unpackRecord } from './sqlite.ts'
@@ -180,7 +181,7 @@ function assertManifestEvents(manifest: WorldJsonValue, events: readonly WorldEv
     }),
   )
   for (const event of events) {
-    if (!allowed.has(`${event.eventType}\u001f${event.eventVersion}`)) {
+    if (!isRuntimeEvent(event) && !allowed.has(`${event.eventType}\u001f${event.eventVersion}`)) {
       throw new TypeError(`event ${event.eventType}@${event.eventVersion} is not locked by the Compiled Manifest`)
     }
   }
@@ -1280,7 +1281,7 @@ export class WorldStore {
           }),
           this.operationalNow(),
         )
-      recordCommittedExternalActions(this.#db, addressKey, request.events)
+      recordCommittedExternalActions(this.#db, request.address, request.events)
       if (externalSettlement !== undefined) settleExternalAction(this.#db, addressKey, externalSettlement)
       this.faultInjector?.hit('store.before-commit')
       this.#db.exec('COMMIT')

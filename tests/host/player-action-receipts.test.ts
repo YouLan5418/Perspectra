@@ -400,10 +400,13 @@ it.each(['hook', 'ack', 'normal'] as const)(
     else await expect(ui.perform(request)).rejects.toThrow()
     const state = mode === 'normal' ? { state: 'complete' } : { state: 'failed', failure: { retryable: false } }
     const facts = () =>
-      events().filter(
-        e => e.eventType === 'status.updated' && (e.data as { source?: { pause?: boolean } }).source?.pause,
+      events().filter(e =>
+        e.eventType === 'player-turn.recorded'
+          ? (e.data as WorldJsonObject).pause === true
+          : e.eventType === 'status.updated' && (e.data as { source?: { pause?: boolean } }).source?.pause,
       )
     expect(facts()).toHaveLength(1)
+    expect(facts()[0]?.eventType).toBe(mode === 'hook' ? 'player-turn.recorded' : 'status.updated')
     expect(ui.actionResult(request.actionId)).toMatchObject({ ...state, committed: true, steps: [action] })
     if (mode === 'normal') await ui.perform(request)
     else await expect(ui.perform(request)).rejects.toThrow()

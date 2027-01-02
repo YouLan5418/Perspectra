@@ -53,6 +53,7 @@ import { actorWorldView, statusPlaceView, withSceneDecisions } from '../gameplay
 import { activityProgress } from '@perspectra/core'
 import { CAPABILITY_PENDING, StatusOperationRefusal } from '../host-capabilities.ts'
 import { privateRequestText } from './external-action-reference.ts'
+import { queuedAction } from './external-action-receipts.ts'
 import type { ExternalStatusInput, ModuleContext, StagedCapabilityOutcome } from './pack-modules.ts'
 export type ContextAdmission = { readonly offers: StatusOffers; readonly context: ModuleContext }
 const PREFIX = 'status:',
@@ -65,7 +66,7 @@ export type Adjudication =
   | { status: 'rejected'; reason: string }
   | {
       status: 'accepted'
-      /** The status event first, then any item changes the author asked for, in order. */
+      /** 操作状态后紧跟可选的外部入账记录，再按顺序应用物品变化。 */
       events: WorldEventDraft[]
       description: string
       sceneReaction?: false
@@ -430,20 +431,19 @@ export class StatusRuntime {
           value: result.items,
         })
       : []
+    const stamp = external?.queueStamp ?? external?.completionStamp
+    const drafts: WorldEventDraft[] = [
+      { eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject },
+    ]
+    if (stamp)
+      drafts.push({
+        eventType: 'external-action.recorded',
+        eventVersion: 1,
+        data: { ...stamp, kind: external?.queueStamp ? 'queued' : 'completed', actorId, operation: op.id },
+      })
     return {
       status: 'accepted',
-      events: [
-        {
-          eventType: 'status.updated',
-          eventVersion: 1,
-          data: {
-            ...(data as unknown as WorldJsonObject),
-            ...(external?.queueStamp ? { externalQueue: external.queueStamp } : {}),
-            ...(external?.completionStamp ? { externalCompletion: external.completionStamp } : {}),
-          },
-        },
-        ...items,
-      ],
+      events: [...drafts, ...items],
       description: result.description,
       ...(result.sceneReaction === false ? { sceneReaction: false } : {}),
       observationScope,
@@ -615,23 +615,26 @@ export class StatusRuntime {
       const sentence = /[。！？.!?]$/u.test(reason) ? reason : reason + '。'
       return { status: input.status, description: `${sentence}这次没有执行，${still}` }
     }
-    const latest = input.events.findLast(e => {
+    const operation = this.native?.ownsOperation(id) ? id : id.slice(PREFIX.length)
+    const index = input.events.findLastIndex(e => {
       if (e.eventType !== 'status.updated') return false
       const source = statusData(e).source
-      return (
-        source.kind === 'operation' &&
-        source.actorId === input.actorId &&
-        source.operation === (this.native?.ownsOperation(id) ? id : id.slice(PREFIX.length))
-      )
+      return source.kind === 'operation' && source.actorId === input.actorId && source.operation === operation
     })
+    const latest = input.events[index]
     if (!latest) return characterExecutionResult(input)
-    const { description, externalQueue } = object(latest.data)
+    const { description } = object(latest.data)
     if (typeof description !== 'string') return characterExecutionResult(input)
-    const stamp = record(externalQueue)
+    // 草稿尚无事务号，只认紧随本次操作的记录，避免复用同一操作上一次的排队编号。
+    const next = input.events[index + 1]
+    const stamp =
+      next?.eventType === 'external-action.recorded' && record(next)?.transactionId === record(latest)?.transactionId
+        ? queuedAction(next)
+        : queuedAction(latest)
     return {
       status: 'accepted',
       description:
-        stamp?.kind === 'host.queued-external-action/v1' && typeof stamp.actionId === 'string'
+        stamp?.actorId === input.actorId && stamp.operation === operation && typeof stamp.actionId === 'string'
           ? privateRequestText(input.manifest, input.actorId, stamp.actionId, description)
           : description,
     }
@@ -840,8 +843,13 @@ export class StatusRuntime {
     readonly playerTurn: boolean
   }): WorldRoundEffects | undefined {
     let data = this.#state.roundResult(input.events, this.#mechanism.endRound(input.truth, input.round), input.round)
-    if (data === undefined && input.playerTurn && input.turnCommits > 1)
-      data = { source: { kind: 'round', round: input.round }, changes: [], reveals: [] }
+    if (input.playerTurn && input.turnCommits > 1 && !data?.changes.length && !data?.reveals.length)
+      return {
+        events: [
+          { eventType: 'player-turn.recorded', eventVersion: 1, data: { round: input.round, cycleId: input.cycleId } },
+        ],
+        authority: { source: 'status-cycle', cycleId: input.cycleId },
+      }
     if (!data) return undefined
     if (!input.playerTurn) data = { ...data, source: { kind: 'cycle', cycleId: input.cycleId } }
     return {
@@ -883,16 +891,20 @@ export class StatusRuntime {
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause)
       }
-      // A turn whose commits cannot be told apart later, such as a line said with an action, always records
-      // its round (without changes when the hook gave none), so later counts start after it.
-      if (data === undefined && turnCommits > 1) data = { source: { kind: 'round', round }, changes: [], reveals: [] }
-      if (pause) data = { ...(data ?? { changes: [], reveals: [] }), source: { kind: 'round', round, pause: true } }
-      return (
-        data && {
-          events: [{ eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject }],
-          authority: { source: 'status-round', round, status: 'accepted', ...(pause && { pause: true }) },
+      if (!data && !pause && turnCommits < 2) return undefined
+      const authority = { source: 'status-round', round, status: 'accepted', ...(pause && { pause: true }) }
+      if (!data || ((pause || turnCommits > 1) && !data.changes.length && !data.reveals.length))
+        return {
+          events: [
+            { eventType: 'player-turn.recorded', eventVersion: 1, data: { round, ...(pause && { pause: true }) } },
+          ],
+          authority,
         }
-      )
+      if (pause) data = { ...data, source: { kind: 'round', round, pause: true } }
+      return {
+        events: [{ eventType: 'status.updated', eventVersion: 1, data: data as unknown as WorldJsonObject }],
+        authority,
+      }
     })
     return error === undefined ? { ok: true, ...(replayed ? { replayed: true } : {}) } : { ok: false, error }
   }
