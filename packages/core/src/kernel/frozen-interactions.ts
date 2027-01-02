@@ -20,12 +20,12 @@ import {
   type InteractionPerformanceAcceptance,
 } from '@perspectra/sdk/contracts'
 import { FrozenInteractionWorld, InteractionRegistry } from '@perspectra/core/interactions'
+import { worldFactIndex } from './world-fact-index.ts'
 import { currentSceneStates } from './interactions.ts'
 import { candidatePrefixHash } from './interaction-prefix.ts'
 import { withDrafts } from '../store/event-read-scope.ts'
 import {
   SpeakMoveRulebook,
-  interactionFacts,
   rejectRulebookResolution,
   worldJsonObject,
   type PlayerActionInput,
@@ -98,7 +98,8 @@ export function interactionHostSnapshot(
   for (const list of scenesByCharacter.values()) list.sort(compareWorldText)
 
   const targets: { ref: InteractionTargetRef; state: WorldJsonObject }[] = []
-  const facts = interactionFacts(events)
+  const facts = worldFactIndex(events)
+  facts.assertValid()
   const characterStates = new Map<string, WorldJsonObject>()
   for (const character of manifest.characters) {
     const characterId = character.characterId as string
@@ -112,7 +113,7 @@ export function interactionHostSnapshot(
   }
   const entityStates = new Map<string, WorldJsonObject>()
   for (const entity of manifest.entities) {
-    const current = facts.entity(entity.entityId)
+    const current = facts.object(entity.entityId)
     const state: WorldJsonObject =
       current === undefined
         ? { locationId: null, holderId: null, kind: entity.kind }

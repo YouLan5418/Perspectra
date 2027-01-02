@@ -1,7 +1,7 @@
 import type { WorldEventDraft } from '@perspectra/sdk/contracts'
 import {
-  currentEntityState,
-  currentLocation,
+  worldFactIndex,
+  worldFactOverlay,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
@@ -43,10 +43,7 @@ export function itemIsReachable(
   entityId: string,
   present: readonly string[],
 ): boolean {
-  const item = currentEntityState(events, entityId)
-  if (item === undefined) return false
-  if (item.holderId !== null) return item.holderId === actorId || present.includes(item.holderId)
-  return item.locationId !== null && item.locationId === currentLocation(events, actorId)
+  return worldFactIndex(events).isObjectReachableBy(actorId, entityId, present)
 }
 
 /** The physical facts a candidate may state, checked in order against the prefix it would extend. A contradicting
@@ -60,7 +57,7 @@ export function assertPhysicalEffects(input: {
   /** Others the caller lets this round move, such as the participants an activity result sends home. */
   readonly allowedMovers?: readonly string[] | undefined
 }): void {
-  const applied: RulebookEvent[] = [...input.events]
+  const facts = worldFactOverlay(input.events)
   const character = (id: unknown): void => {
     if (!input.manifest.characters.some(row => row.characterId === id))
       throw new TypeError('physical effect names an undeclared character: ' + String(id))
@@ -83,32 +80,46 @@ export function assertPhysicalEffects(input: {
         !input.allowedMovers?.includes(String(data.characterId))
       )
         throw new TypeError('an immediate round moves only its bound player')
-      if ((currentLocation(applied, String(data.characterId)) ?? null) !== data.fromLocationId)
+      if ((facts.location(String(data.characterId)) ?? null) !== data.fromLocationId)
         throw new TypeError('character.moved does not start from the current location')
     } else if (draft.eventType === 'entity.transferred' || draft.eventType === 'entity.taken') {
-      const before = currentEntityState(applied, entityId)
+      const before = facts.object(entityId)
       if (before === undefined) throw custody(entityId, 'it does not exist')
       character(data.characterId)
       if (typeof data.toHolderId === 'string') character(data.toHolderId)
       if (typeof data.toLocationId === 'string') location(data.toLocationId)
       try {
-        currentEntityState([...applied, draft as RulebookEvent], entityId)
+        facts.step(draft)
       } catch {
         throw custody(entityId, `it is at ${before.holderId ?? before.locationId}`)
       }
+      continue
     } else if (draft.eventType === 'entity.upsert') {
-      const before = currentEntityState(applied, entityId)
+      const before = facts.object(entityId)
       if (before === undefined && !input.manifest.entities.some(row => row.entityId === entityId))
         throw custody(entityId, 'it is not declared')
-      const after = currentEntityState([...applied, draft as RulebookEvent], entityId)!
+      facts.step(draft)
+      const after = facts.object(entityId)!
       // Changing how an item looks never moves it; moves are recorded as transfers, with their witnesses.
       if (before && (before.holderId !== after.holderId || before.locationId !== after.locationId))
         throw custody(entityId, 'an upsert cannot move it')
       if (after.holderId !== null) character(after.holderId)
       else location(after.locationId)
+      continue
     }
-    applied.push(draft as RulebookEvent)
+    facts.step(draft)
   }
+}
+
+// 只在该批变化中推进候选前缀，全部校验成功后才把草稿返回给调用方。
+function itemBatch(events: readonly RulebookEvent[]) {
+  const facts = worldFactOverlay(events)
+  const drafts: WorldEventDraft[] = []
+  const append = (draft: WorldEventDraft) => {
+    facts.step(draft)
+    drafts.push(draft)
+  }
+  return { facts, drafts, append }
 }
 
 /** Validate all requested item effects before returning any facts to commit. */
@@ -122,17 +133,17 @@ export function adjudicateItemChanges(input: {
 }): WorldEventDraft[] {
   const { events, actorId, interactionId, sceneIds, entityIds, value } = input
   if (!Array.isArray(value) || value.length > 8) throw new TypeError('物品变化必须是至多 8 项的列表')
-  const drafts: WorldEventDraft[] = []
+  const { facts, drafts, append } = itemBatch(events)
   let moved = false
   for (const entry of value) {
     const change = object(entry, '物品变化')
     exact(change, ['entityId'], ['kind', 'to'])
     const entityId = text(change.entityId, '物品')
     if (!entityIds.includes(entityId)) throw new TypeError('物品不存在：' + entityId)
-    if (!itemIsReachable([...events, ...drafts] as RulebookEvent[], actorId, entityId, sceneIds))
+    if (!facts.isObjectReachableBy(actorId, entityId, sceneIds))
       throw new TypeError('物品不在行动者够得着的地方：' + entityId)
-    const before = currentEntityState([...events, ...drafts] as RulebookEvent[], entityId)!
-    if (Object.hasOwn(change, 'kind')) drafts.push(kindDraft(entityId, before, change.kind))
+    const before = facts.object(entityId)!
+    if (Object.hasOwn(change, 'kind')) append(kindDraft(entityId, before, change.kind))
     if (Object.hasOwn(change, 'to')) {
       if (moved) throw new TypeError('一次结果至多移动一件物品')
       moved = true
@@ -145,10 +156,10 @@ export function adjudicateItemChanges(input: {
         destination = { holderId: to.holderId, locationId: null }
       } else {
         exact(to, ['locationId'])
-        if (to.locationId !== currentLocation(events, actorId)) throw new TypeError('物品只能放在行动者所在的位置')
+        if (to.locationId !== facts.location(actorId)) throw new TypeError('物品只能放在行动者所在的位置')
         destination = { holderId: null, locationId: to.locationId as string }
       }
-      drafts.push(transferDraft(entityId, before, destination, actorId, interactionId))
+      append(transferDraft(entityId, before, destination, actorId, interactionId))
     }
   }
   return drafts
@@ -165,14 +176,14 @@ export function ruledItemChanges(input: {
 }): WorldEventDraft[] {
   const { manifest, events, actorId, interactionId, value } = input
   if (!Array.isArray(value) || value.length > 16) throw new TypeError('物品变化必须是至多 16 项的列表')
-  const drafts: WorldEventDraft[] = []
+  const { facts, drafts, append } = itemBatch(events)
   for (const entry of value) {
     const change = object(entry, '物品变化')
     exact(change, ['entityId'], ['kind', 'to'])
     const entityId = text(change.entityId, '物品')
-    const before = currentEntityState([...events, ...drafts] as RulebookEvent[], entityId)
+    const before = facts.object(entityId)
     if (before === undefined) throw new TypeError('物品不存在：' + entityId)
-    if (Object.hasOwn(change, 'kind')) drafts.push(kindDraft(entityId, before, change.kind))
+    if (Object.hasOwn(change, 'kind')) append(kindDraft(entityId, before, change.kind))
     if (!Object.hasOwn(change, 'to')) continue
     const to = object(change.to, '物品去向')
     let destination: { holderId: string | null; locationId: string | null }
@@ -187,7 +198,7 @@ export function ruledItemChanges(input: {
         throw new TypeError('物品去向不是声明过的地点：' + String(to.locationId))
       destination = { holderId: null, locationId: to.locationId as string }
     }
-    drafts.push(transferDraft(entityId, before, destination, actorId, interactionId))
+    append(transferDraft(entityId, before, destination, actorId, interactionId))
   }
   return drafts
 }

@@ -1,5 +1,5 @@
 import type { CharacterId, WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
-import { currentEntityState, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
+import { worldFactIndex, type CompiledWorldManifest, type RulebookEvent } from '@perspectra/core/kernel'
 import { itemObservations } from './item-observations.ts'
 
 const object = (value: WorldJsonValue | undefined): WorldJsonObject | undefined =>
@@ -31,12 +31,12 @@ export function executionFacts(input: ExecutionResultInput) {
       entityId === undefined
         ? undefined
         : (input.manifest.entities.find(entity => entity.entityId === entityId)?.name ?? entityId)
-    const state = entityId === undefined ? undefined : currentEntityState(input.events, entityId)
+    const state = entityId === undefined ? undefined : worldFactIndex(input.events).object(entityId)
     if (state && entityLabel !== undefined) return { status, reason, entity: { label: entityLabel, kind: state.kind } }
     return { status, reason }
   }
   if (target?.kind === 'entity' && typeof target.id === 'string') {
-    const state = currentEntityState(input.events, target.id)
+    const state = worldFactIndex(input.events).object(target.id)
     const { changes, observations, feedback } = itemObservations(input.events, input.observerId ?? input.actorId)
     const direct = feedback?.get(target.id)
     const observed = direct && direct.index > (changes.get(target.id) ?? -1) ? direct : observations.get(target.id)
