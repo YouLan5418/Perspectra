@@ -1,9 +1,11 @@
-import { readStoredBranchIdentity } from '@perspectra/core/store'
+import { readStoredBranchIdentity, sqliteFilePath, type StoredBranchIdentity } from '@perspectra/core/store'
 import { existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { brandId, interactionPackageDescription } from '@perspectra/sdk/contracts'
+import { DatabaseSync } from 'node:sqlite'
+import { brandId, hashWorldJson, interactionPackageDescription, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { availableGameplayServices } from '../gameplay/required-services.ts'
+import { interactionModuleId } from '../managed/interactions.ts'
 import { archivePack, assertPackServices, upgradeOwnedWorldSave, upgradeWorldSave } from './pack-upgrade.ts'
 import { RevisionStore } from './revision-store.ts'
 import { managedActivation, pendingSaveInitialization } from '../save-preflight.ts'
@@ -19,6 +21,54 @@ import { loadStatusSource } from './status-source.ts'
 import type { WorldHostCoreOptions } from './world-runtime.ts'
 
 export type PreparedWorld = Awaited<ReturnType<typeof prepareWorld>>
+
+function manifestWithoutPackHash(manifest: WorldJsonObject): string {
+  const { specHash: _spec, genesisPlanHash: _genesis, contentPack, ...rest } = manifest
+  const normalizedPack =
+    contentPack && typeof contentPack === 'object' && !Array.isArray(contentPack)
+      ? (() => {
+          const { packHash: _hash, ...packRest } = contentPack as WorldJsonObject
+          return packRest
+        })()
+      : contentPack
+  return hashWorldJson('world-manifest-without-pack-hash', {
+    ...rest,
+    ...(normalizedPack === undefined ? {} : { contentPack: normalizedPack }),
+  })
+}
+
+/** 仅插件配置资产（如 rpg.json 文案/兼容配置）变化且世界本体清单逐字段一致时，自动走兼容 cosmetic 升级。 */
+function isPluginConfigOnlyCosmeticChange(
+  database: string,
+  logicalDirectory: string,
+  pack: CompiledWorldPackV5,
+  identity: StoredBranchIdentity,
+): boolean {
+  if (identity.packId !== pack.packId || pack.scripts?.gameplay) return false
+  if (!Object.keys(pack.plugins ?? {}).some(id => id !== 'pack-scripts')) return false
+  const saved = readPluginSet(logicalDirectory)
+  if (!saved?.gameplayData || Object.hasOwn(saved.gameplayData, interactionModuleId)) return false
+  const db = new DatabaseSync(sqliteFilePath(database), { readOnly: true })
+  try {
+    const row = db
+      .prepare('SELECT manifest_json FROM world_manifests WHERE manifest_hash=?')
+      .get(identity.activeManifestHash) as { manifest_json: string } | undefined
+    if (!row) return false
+    const active = JSON.parse(row.manifest_json) as WorldJsonObject & {
+      playerBindings?: { principalId: string; sessionId: string }[]
+    }
+    const binding = active.playerBindings?.[0]
+    if (!binding) return false
+    const candidate = adaptCompiledWorldPack(pack, {
+      address: identity.address,
+      principalId: binding.principalId,
+      sessionId: brandId(binding.sessionId, 'SessionId'),
+    })
+    return manifestWithoutPackHash(active) === manifestWithoutPackHash(candidate.manifest as unknown as WorldJsonObject)
+  } finally {
+    db.close()
+  }
+}
 
 /** Resolve the locked content and check any existing prefix before creating a world scope or writing a save. */
 export async function prepareWorld({
@@ -67,7 +117,10 @@ export async function prepareWorld({
       if (initializing) throw new Error('初始化中的世界须使用创建时的世界包。')
       const managed = managedActivation(packPath, pack, logicalDirectory, identity)
       if (managed) activation = managed
-      else if (!candidate && allowPackUpgrade === true) {
+      else if (
+        !candidate &&
+        (allowPackUpgrade === true || isPluginConfigOnlyCosmeticChange(database, logicalDirectory, pack, identity))
+      ) {
         const options = {
           packPath,
           dataDirectory,

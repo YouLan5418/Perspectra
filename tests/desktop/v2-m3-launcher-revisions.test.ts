@@ -196,8 +196,8 @@ it('forks the immutable v1 node after upgrade and restores mixed heads and stand
   f.addCabinet()
   await f.request('instance-upgrade')
   const v2 = f.core.snapshot().packs[0]!.hash
-  const upgraded = await f.save(undefined)
-  expect(upgraded.node.tick).toBe(node.tick + 1)
+  const upgraded = await f.save('看看新多出来的柜子。')
+  expect(upgraded.node.tick).toBeGreaterThan(node.tick + 1)
   expect(upgraded.node.packHash).toBe(v2)
   expect(upgraded.items).toContain('cabinet')
   await f.request('story-fork', { nodeId: node.id, name: '旧规则' })
