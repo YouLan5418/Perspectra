@@ -73,7 +73,15 @@
 
 `portrayal` 内字段均选填：`summary` 人设摘要和 `speakingStyle` 说话风格默认空串；`backgroundTextRef` 默认 `null`，非空须是 `markdownFiles` 登记的路径；`drives`、`principles` 默认空数组，每项都必须有 `key`、`text`，每数组最多 128 项。同一角色的人设条目 key 与认知记录 key 合计不得重复。`backgroundTextRef` 目前可解析并校验引用，但这里未核实它会自动展开进模型请求；需要按条件交付正文时应使用第 5 节的知识配置。
 
-地点文件根对象必须有 `schemaVersion: "worldpack-locations/v1"`、非空 `locations` 数组；每项 `locationId` 和 `name` 均必填。对象文件根对象必须有 `schemaVersion: "worldpack-entities/v2"`、`entities` 数组；每项 `entityId`、初始 `locationId`、`kind` 必填，`name` 和 `interactionBindings` 选填。`locationId` 必须指向已声明地点。此处给对象初始地点，没有源字段可直接填写初始 `holderId`；持有与后续转移走已裁定的物品机制。角色和对象的 `interactionBindings[]` 各项必填 `bindingId`、`definition: { id, version }`、`config` 对象，选填 1–60 字符的 `label`；版本是正整数，具体 config 由所选交互定义决定，详见第 7 节和[交互绑定解析](../../../packages/world-pack/src/schema.ts#L1111)。
+地点文件根对象必须有 `schemaVersion: "worldpack-locations/v1"` 和非空 `locations` 数组。每项 `locationId` 和 `name` 均必填。可选的 `exits` 是单向出口列表，填写不重复的其他地点 ID。省略时不限制普通移动的目的地，`[]` 禁止普通移动离开。反向出口需要在对方地点单独配置。
+
+对象文件根对象必须有 `schemaVersion: "worldpack-entities/v2"` 和 `entities` 数组。每项 `entityId`、`kind` 必填，`name`、`interactionBindings`、`parent`、`access` 和 `templateId` 选填。
+
+- 直接放置时，`locationId` 指向已有地点。`parent` 的 `kind` 可选 `location`、`character` 或 `entity`，`id` 填对应地点、保管人或上层容器的 ID。例如 `"parent":{"kind":"entity","id":"entity:case"}`。能从父地点、角色起点或上层容器推导地点时，可省略 `locationId`。父地点和显式地点须一致。工作台和 CLI 使用的 `holderId`、`containerId` 是编辑字段，写入源包时由编辑器转换为 `parent`。
+- 容器用 `"access":{"open":false,"transparent":true}` 声明开合与透明度，两个布尔字段均必填。普通物品省略 `access`。开局最多嵌套四层容器，每层最多直接放 64 件。
+- 根对象可另含 `templates`。每个模板必填 `templateId`、`kind`，选填 `name`、`access`。引用模板时须使用已声明的 ID。静态物品仍保留自己的字段，见[物品与模板编辑](world-workbench.md#设置物品归属与容器)。
+
+角色和对象的 `interactionBindings[]` 各项必填 `bindingId`、`definition: { id, version }`、`config` 对象，选填 1–60 字符的 `label`。版本是正整数，具体 config 由所选交互定义决定，详见第 7 节和[交互绑定解析](../../../packages/world-pack/src/schema.ts#L1111)。
 
 场景文件根对象必须有 `schemaVersion: "worldpack-scenes/v2"`、`scenes` 数组。每项必填 `sceneId`、`lifecycle`（`created`、`active`、`closed`）、`participantIds` 数组；`locationId` 选填或 `null`，默认 `null`。活动中场景 `active` 的参与者不能为空；角色和地点引用必须存在，同一角色不能同时属于多个 active 场景。场景参与关系与角色初始地点是分别声明的字段。见[角色／场景解析](../../../packages/world-pack/src/schema.ts#L547)和[开局编译](../../../packages/world-pack/src/compiler.ts#L1135)。
 
@@ -104,7 +112,7 @@
 
 下面每项的 `key` 均必填；各记录共同的 `basisKeys` 选填，默认 `[]`。同一角色的八类记录共用 key 命名空间，不能与该角色的 `drives`、`principles` key 重复。`basisKeys` 和非空 `parentGoalKey` 只能引用本角色已有记录或人设条目，依赖不能成环；并不引用其他角色的私密认知。后缀 `Permille` 的值在包解析时接受 0–1000 的整数。实际[认知投影](../../../packages/core/src/store/cognition-projection.ts)要求关系与情绪的 `intensityPermille`、内心冲突的 `pressurePermille` 及每极的 `strengthPermille` 至少为 1。工作台在保存初始认知时也做此检查。
 
-在“角色与认知 → 世界与角色开局 → 初始认知”中选择角色，再展开“重命名认知键并更新引用”。更新后保存初始认知，同一角色的依据、冲突倾向的依据、上级目标、目标指向、阻碍、情绪指向和起因对象的顶层 `key` 一起更新。其他自由文本和嵌套 JSON 保持原样。人设中的动机和原则仍须单独维护。
+在“角色”中选中角色，打开“设定与认知 → 初始认知”，再展开“重命名认知键并更新引用”。更新后保存初始认知，同一角色的依据、冲突倾向的依据、上级目标、目标指向、阻碍、情绪指向和起因对象的顶层 `key` 一起更新。其他自由文本和嵌套 JSON 保持原样。人设中的动机和原则仍须单独维护。
 
 | 数组 | 每项必填 | 每项选填及默认 |
 | --- | --- | --- |
@@ -140,7 +148,7 @@
 
 ### 触发角色反思
 
-打开“角色与认知 → 角色反思”，添加剧情节拍、状态变化、世界事件、活动结束或对话累计触发器。可选择目击角色、在场角色或指定 NPC 名单。状态值可按已有变量类型限定。对话默认累计 6 条本人现场对白观察，可改为 2–30 条，或勾选私信。每周期默认最多 4 次反思，可设为 1–12 次。指定名单不扩大知情权限，具体证据条件见[反思与习惯](story-pacing.md#5-在睡前或章节结束时反思)。
+打开“角色 → 反思与习惯”，添加剧情节拍、状态变化、世界事件、活动结束或对话累计触发器。可选择目击角色、在场角色或指定 NPC 名单。状态值可按已有变量类型限定。对话默认累计 6 条本人现场对白观察，可改为 2–30 条，或勾选私信。每周期默认最多 4 次反思，可设为 1–12 次。指定名单不扩大知情权限，具体证据条件见[反思与习惯](story-pacing.md#5-在睡前或章节结束时反思)。
 
 首次保存时，工作台在清单的 `assetFiles` 中登记 `cognition-reflection.json`。已有节拍到角色名单的简写会保留，增加其他触发形式或指定周期预算后转成列表。未登记的同名文件不会被覆盖。已有脚本或插件提供的目标若暂时无法识别，可保留原值，需在实际加载对应插件后确认能否触发。
 
@@ -158,7 +166,7 @@
 
 `memory_seed` 的 Markdown 在开局转换为指定角色的初始 `direct_observation`，不是每回合固定注入。`world_context`／`portrayal` 若要按权限和关键词交付，需要在包根放 `knowledge.json` 并把它列入 `assetFiles`；仅写文档元数据不会自动让每次请求都收到正文。宿主按固定文件名读取、验证资产，见[加载入口](../../../apps/host/src/runtime/knowledge-source.ts)。
 
-在“角色与认知 → 知识库 → 新建条目”选择“开局记忆”并指定读者，或选择“作者备注”。世界设定还可选“导演可见”或“仅作者可见”。这些文档不参加世界书投放、对照试玩或知识助手改写。作者备注会随包导出，拿到包文件的人可直接阅读。保存后的非投放文档可修改正文，开局记忆可调整读者名单。改变文档用途或读者范围时请另建条目。导出时若修改的正文与其他文档或角色背景共用 Markdown，工作台会拆分正文，保留其他引用。
+在“角色 → 知识库 → 新建条目”选择“开局记忆”并指定读者，或选择“作者备注”。世界设定还可选“导演可见”或“仅作者可见”。这些文档不参加世界书投放、对照试玩或知识助手改写。作者备注会随包导出，拿到包文件的人可直接阅读。保存后的非投放文档可修改正文，开局记忆可调整读者名单。改变文档用途或读者范围时请另建条目。导出时若修改的正文与其他文档或角色背景共用 Markdown，工作台会拆分正文，保留其他引用。
 
 命令行读取或保存上述文档时，将 `"includeDocuments": true` 加到 `knowledge` 或 `knowledge-save` 的请求对象，非投放条目的 `delivery` 必须为 `null`。验证时重新打开导出包并检查新开局中每位角色的观察，不能根据旧存档推断开局记忆是否生效。
 
@@ -190,7 +198,7 @@
 
 ### 反应配置
 
-在「角色与认知 → 世界与角色开局」编辑兼容用的反应声明，保留源清单中指定的文件路径。需要角色在事件发生后行动时，使用角色自主机会或世界事件的唤醒配置。
+在「设置 → 旧版反应配置」编辑兼容用的反应声明，保留源清单中指定的文件路径。需要角色在事件发生后行动时，使用角色自主机会或世界事件的唤醒配置。
 
 `reactionFile` 的根对象只接受以下字段，见[解析器](../../../packages/world-pack/src/schema.ts#L456)：
 

@@ -86,7 +86,8 @@ const detail = await response.json()
 | title / packHash / storyParentNodeId | 当前游戏标题、包身份和故事线起点节点；没有父节点时为 null |
 | busy / paused / captureEnabled | 当前宿主状态及实际请求采集开关 |
 | characters | 全部声明角色的位置、场景、生命周期和最近移动事件；processing.transport 是最近捕获请求的传输状态，lastActivation 是最近已完成反应周期中的角色结果 |
-| entities | 事件日志重建的受追踪实体状态、最近变更。holderId 表示保管或携带，未单独追踪法律所有权。effectiveLocationId 可以来自保管者位置，locationBasis 明示推导来源；不能据此宣称精确姿态或桌面位置 |
+| entities | 事件日志重建的现存物品、最近变更。直接保管看 `state.holderId`。嵌套时看 `state.ancestorEntityIds`（从内向外）、`state.effectiveHolderId` 和有效地点 `effectiveLocationId`。`locationBasis` 为 `container` 表示随容器推导。保管不证明所有权。 |
+| pendingExternalActions | 当前故事线中已有世界事件提交记录、但尚未结算完成的外部行动（排队中、终态待结算或结算失败）。返回行动 ID、角色 ID、操作、能力、分派与结算状态、尝试次数及声明的冲突资源，省略参数和回执正文。未提交的外部意向（`intent`）仅通过独立操作者诊断端点或离线 `save-inspect` 读取，不经试玩令牌暴露。 |
 | statusTruth | 从已提交事件推导的状态真值 `{ public, characters }`，也包含仅声明原生玩法状态的工程。未提供状态时为 null。玩家和角色只看到各自上次确认的值 |
 | gameplayOperations | 独立玩法操作的标识、名称、来源模块和是否出现在最近刷新的玩家候选中。活动和状态操作各由原目录负责。读取不调用玩法钩子，列表不包含私有参数或执行授权。 |
 | statusOperations | 状态机制已加载的操作目录，未安装时为 null。含组合容量上限、每项的 ID、名称、适用角色、是否出现在玩家最近一次刷新的候选中，以及按角色记录的许可错误 |
@@ -128,7 +129,7 @@ const detail = await response.json()
 
 每条 items 保留完整 event，并附 actorId、actionId、已校验 Round authority 中的 action 参数、实际观察 recipients 和 relatedSeqs。受众的 full / occurrence_only 根据该行动的观察内容生成，不把 addresseeIds 当成全部听众；跨分页也能取得受众。观察记录自身的正文仍保留在原事件中，可查看每个角色实际收到的不同内容。
 
-按 entityId 查询时，entityChange 提供保管／地点状态 before、after；followsHolder 标明随保管者移动。拒绝行动有参数与结果，但不生成物品状态变更。查询只按结构化实体目标建立关联，不从对白关键词推测物品已转移。尚未结构化追踪的物品属性不会补造。
+按 `entityId` 查询时，`entityChange` 提供保管、容器路径和地点的 `before`、`after`。上层容器的转移也会出现在内部物品的历史中，`followsHolder` 标明随保管者移动。已移除物品仍可按 ID 查历史。拒绝行动有参数与结果，但不生成物品状态变更。查询只按结构化实体目标建立关联，不从对白关键词推测物品已转移。
 
 返回 headSeq、tick、worldVersion、scope、nextAfterSeq 和 hasMore。过滤后末页的游标直接推进至采集前缀，继续轮询可读取新增事件。Tail 宿主额外返回 selection，包含当前末端回合、候选 ID 和候选列表；切换期间返回 409。已提交事件只有逻辑 tick 和序号，不伪造历史墙钟时间。
 

@@ -30,7 +30,7 @@ editorFields: [
 ```
 
 1. 在生成的 gameplay 模块中声明实际读取的状态，如 `stateReferences: [{ key: config.signal, scope: 'world', type: 'boolean', access: 'read', version: 1 }]`。使用[已有状态定义](shared-state.md)，不要再声明同名状态。没有默认填值时，生成逻辑要能处理省略的字段，例如 `const rounds = config.rounds ?? 2`。
-2. 在「规则与玩法 → 插件配置」选中插件。工作台按 `configSchema` 展示类型、必填项、范围和可用值。点「使用默认值」才把该默认值写进草稿。属性依赖检查的是字段是否存在，`announce: false` 仍要求填写 `message`。若只在值为真时需要文字，在 `validateConfig` 中检查，返回如 `[{ path: '/message', message: '开启广播时需要填写文字。' }]` 的具体问题。
+2. 在「设置 → 插件配置」选中插件。工作台按 `configSchema` 展示类型、必填项、范围和可用值。点「使用默认值」才把该默认值写进草稿。属性依赖检查的是字段是否存在，`announce: false` 仍要求填写 `message`。若只在值为真时需要文字，在 `validateConfig` 中检查，返回如 `[{ path: '/message', message: '开启广播时需要填写文字。' }]` 的具体问题。
 3. `editorFields` 只提供展示和选择提示。字符串引用可以是 `character`、`npc`、`item`、`location`、`operation` 或 `state`。列表元素或字典键用路径片段 `'*'` 表示。状态选择写入原键，操作选择写入业务 ID。能够唯一对应输入字段与已生成状态引用时，工作台按作用域、类型和归属筛选候选。不能唯一对应时检查完整声明，必要时手填并编译。插件仍须校验其业务输入。
 4. 保存失败先看具体字段和文件。路径是 JSON Pointer，`/teams/0/member` 表示第一个小队的成员，键内的 `~` 和 `/` 分别写作 `~0` 和 `~1`。无法定位的问题会保留在整体诊断中。修改后重试，外部文件已变更时先核对两份内容。
 5. 组合结构、歧义枚举、无法用当前表单表示的已有值等会说明原因，改用完整 JSON。普通文本保留换行，已有回车符的值请在 JSON 中用 `\r` 或 `\r\n` 表示。不要为了通过表单而删掉陌生字段。没有可写配置的纯运行能力只可观察。专页接管的文件请走对应专页。

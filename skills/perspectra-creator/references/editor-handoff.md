@@ -9,7 +9,25 @@
 - 开局选一个玩家槽，绑定的角色为 manual。每个角色至多一个 initialLocationId。一个地点至多绑定一个未关闭场景，active 场景至少有一名参与者，且参与者都在该地点。无人地点可只写地点记录，或将空场景的 lifecycle 设为 created。增加角色时一并补 cognition、memory，进场者还要加入 scene.participantIds。
 - 若主线用手写活动，先取随 skill 的[可运行活动](../assets/inspect-activity.js)，改写开场、选项与后果，保存为 `scripts/activities/<key>.js`，加入清单 `assetFiles`，合并 `"plugins":{"pack-scripts":{}}`。名称只用小写字母开头的字母、数字和连字符。活动按钮可开始该段，结束后可继续自由互动。要在首次输入后自动开场，需按[活动](gameplay.md#活动)写 autoStart。长期进度使用包的跨活动状态；受众与活动内显示分别检查。
 - 需要物品时，`entities.json` 的一条起始记录可写 `{"entityId":"entity:note","name":"交接单","kind":"document","locationId":"location:start"}`。需要拿取时再接入[物品操作](../assets/status-items.js)，填写 ITEM_RULES 中确实允许的 ID，并登记脚本。物品出现在列表里与玩家能否执行拿取是两件事。
-- 作者可用「规则与玩法 → 规则脚本」打开已有手写活动源码。作者想在画布上改选项时，采用下一节的低代码图。编辑器只把自身可无损还原的生成脚本当成低代码，不会把任意 JS 反编译成图。
+- 作者可用「规则 → 规则脚本」打开已有手写活动源码。作者想在画布上改选项时，采用下一节的低代码图。编辑器只把自身可无损还原的生成脚本当成低代码，不会把任意 JS 反编译成图。
+
+## 地点、组件和存档预检
+
+- 用 `worldpack editor location-exits <pack>` 先读全部地点。传包外请求文件 `{"id":"location:start","exits":["location:library"]}` 预览单向出口，把结果内的 `saveRequest` 单独交给 `editor record-save`。用 `"exits":[]` 禁止普通移动离开，用 `"exits":null` 解除限制。不要自动补反向出口。
+- 先用 `worldpack editor capabilities <pack> --include-gameplay` 找组件键，再用 `worldpack editor state-references <pack> <request.json>` 查声明，传 `{"kind":"entity","id":"seal-state"}`，地点组件用 `location`。静态目标只覆盖源包中的开局记录，无法预测脚本读写。
+- 用户需要沿用旧存档时，先确保游戏已关闭。在导出候选包后运行 `worldpack editor upgrade-check <pack> <save-dir> [--layer <dir>]...`。按顺序传入扩展层，使用已有故事线目录。检查在临时副本上进行，使用内置插件组合。核对 `compatible`、`kind` 和 `issues`，不兼容退出码为 2。这个命令不会执行升级。
+
+- 用 `worldpack editor save-inspect <save-dir> [entity-id]` 读取已关闭故事线的 `pendingExternalActions`。指定物品时检查 `history` 中的创建、随容器或角色移动、移除记录。直接保管读 `holderId`，间接保管读 `effectiveHolderId` 和从内到外的 `ancestorEntityIds`。禁止把作者视图投递给角色。
+
+## 物品与容器的 CLI 操作
+
+先运行 `worldpack editor item-placement --help`。读取 `worldpack editor records <pack>` 中的对象 ID、模板和字段选项。请求保存为包外的 UTF-8 JSON。源文件用 `parent: {kind, id}` 表示归属，用 `access: {open, transparent}` 表示容器。以下字符串字段仅用于编辑器请求。
+
+1. 用 `worldpack editor item-placement <pack> <request.json>` 预览。新建随身盒可传 `{"base":null,"id":"entity:case","values":{"name":"玻璃盒","kind":"case","holderId":"character:player","access":"closed-transparent"}}`。普通物品的 `access` 为空字符串。容器可选 `closed-opaque`、`closed-transparent`、`open-opaque`、`open-transparent`。
+2. 核对 `placement` 和 `candidates`。只把结果的 `saveRequest` 对象另存为 `save.json`，运行 `worldpack editor record-save <pack> <save.json>`。如有冲突，重新读取当前版本后合并意图，保留原始冲突信息。
+3. 把现有开信刀放进盒中，预览请求用 `{"id":"entity:opener","values":{"containerId":"entity:case"}}`。要移到地点，改用 `{"id":"entity:opener","values":{"locationId":"location:library"}}`。预览后分别按第 2 步保存。物品可随保管人或上层容器推导地点。每条路径最多四层容器，每个容器直接装入最多 64 件。
+4. 复用模板时，给 `worldpack editor item-template-save <pack> <request.json>` 传物品 `id`、未使用的 `templateId` 和该物品从 `records` 读取的完整 `values` 作为 `base`。模板只复制名称、种类和容器状态。通过 `item-placement` 在另一件物品的 `values` 中设置 `templateId` 只会关联模板，顶层加 `"applyTemplate":true` 才会套用字段。
+5. 给 `item-placement` 分别传保管人和旁观者的 `{"characterId":"…"}`。检查相应物品的 `observer.status` 和 `reason`。关闭且不透明的外层容器会挡住内层物品。命令返回作者视图，包含隔离内容，不能直接投递给角色。对导出包继续验证实际候选、授权和事件。
 
 ## 与编辑器协作
 
@@ -17,7 +35,7 @@
 
 冻结原生调用时，`auto` 的操作名和说明随本步菜单发送，调用 `interact` 并填写 `choice`。需要独立函数时使用 `native`，它在候选撤回时也会移除。活动内公共工具定义可以保留，实际权限看「本步许可」和当前候选。活动不允许查询或停用习惯，活动推进后须重新读取候选。评估缓存时分开记录进入、活动中和退出后的请求，按供应商上报的缓存读取量与输入量计算。
 
-在启动器右上角点「Perspectra Studio」，选择「新建或打开作品」进入项目首页，或选择「编辑当前作品」打开选中的源目录。地图上设置初始地点后，另核对开局场景的参与名单。只有确实应当登场的角色才加入。点「启动」保存编辑，通过启动器使用正式档案和游玩模型。需要单独的测试进度时先在启动器中新建档案。用「测试」添加可复现的正反断言。规则测试不能证明真实模型的选择与对白质量。
+在启动器右上角点「Perspectra Studio」，选择「新建或打开作品」进入项目首页，或选择「编辑当前作品」打开选中的源目录。地图上设置初始地点后，另核对开局场景的参与名单。只有确实应当登场的角色才加入。点「启动」保存编辑，通过启动器使用正式档案和游玩模型。需要单独的测试进度时先在启动器中新建档案。用「调试 → 自动化测试」添加可复现的正反断言。规则测试不能证明真实模型的选择与对白质量。
 
 下列命令前缀为 `worldpack.cmd editor`。每个请求都是 UTF-8 JSON 文件。先查 `overview <作品>`、`records <作品>`、`open <作品>`。角色、地点等候选用 `candidates`，基础引用用 `references`，活动条件和结果的引用用 `activity-references`。这些查询和编辑器使用相同的稳定 ID。
 
@@ -69,7 +87,7 @@ v2 图可设 `"autoStart":{"condition":{"kind":"held","ref":"entity:note"},"once
 
 没有编辑器 CLI 也可以把上例的 **graph 对象本身** 写到 `creator-activities/handover.json`，作者用图形工作台打开后即可编辑并导出。它是作者草稿；运行时载入的是实际活动脚本。需要立即可玩的直接交付走上一节，或用图形工作台导出源包。避免在同一目录给同一个键同时新建手写脚本和图草稿。
 
-对草稿用 `play <作品> <请求>`，例如 `{"key":"handover","choice":"read"}`。用 `export <作品> <不存在的新目录>` 将草稿生成可玩的 v5 源目录；也可用图形工作台「导出世界包」。对**导出的目录**重新运行 validate、test、simulate，重新 open 检查图仍可编辑。测试起点、状态、跳过自动启动和故障断言可用「测试」表单，嵌套数据须原样保留。用 `tests-export` 单独导出验收集，运行 `worldpack.cmd accept <玩家包> <验收目录>/manifest.json` 核对 `deliveryPassed`。保留作者工作目录，向作者说明修改哪个地点、哪个角色、哪一分支，以及接下来打开哪个目录。导出只携带清单与支持的资源，验收剧本可另行交付。
+对草稿用 `play <作品> <请求>`，例如 `{"key":"handover","choice":"read"}`。用 `export <作品> <不存在的新目录>` 将草稿生成可玩的 v5 源目录；也可用图形工作台「导出世界包」。对**导出的目录**重新运行 validate、test、simulate，重新 open 检查图仍可编辑。测试起点、状态、跳过自动启动和故障断言可用「调试 → 自动化测试」表单，嵌套数据须原样保留。用 `tests-export` 单独导出验收集，运行 `worldpack.cmd accept <玩家包> <验收目录>/manifest.json` 核对 `deliveryPassed`。保留作者工作目录，向作者说明修改哪个地点、哪个角色、哪一分支，以及接下来打开哪个目录。导出只携带清单与支持的资源，验收剧本可另行交付。
 
 ## 全包流程清单（`creator-flow.json`）
 

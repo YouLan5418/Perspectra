@@ -66,15 +66,19 @@ description: 把构想、角色卡或大纲做成可试玩的 Perspectra v5 世�
 
 已有工程时优先调用 `worldpack editor assistant-capabilities <包目录> [--query <关键词>] [--activity <活动键>]`。使用返回的完整标识查单项详情，结果不完整时缩小范围。第三方插件需要在命令末尾添加 `--plugins <本机设置.json>`。命令失败时不要复用上次结果，不要把本机设置送给模型。
 
-目标构建支持时，用 `worldpack catalog definitions` 查看内置插件和功能。打开作品后改用「规则与玩法 → 工程能力」或 `worldpack editor capabilities <包目录>` 核对已选插件、状态归属和活动操作。单项查询追加返回的完整标识。草稿需要导出推演，当前角色能否执行要查当时的候选和裁定。
+目标构建支持时，用 `worldpack catalog definitions` 查看内置插件和功能。打开作品后改用「设置 → 工程能力」或 `worldpack editor capabilities <包目录>` 核对已选插件、状态归属和活动操作。单项查询追加返回的完整标识。草稿需要导出推演，当前角色能否执行要查当时的候选和裁定。
 
 升级前保存完整目录快照。使用 `worldpack catalog check <引擎基线.json>` 或 `worldpack editor capability-check <包目录> <工程基线.json>` 核对声明和历史数据版本。用 `catalog coverage`、`editor capability-report <包目录>` 查缺项。退出码 2 代表报告发现问题，复核项另看 `review`。需要手册时取 `catalog docs`、`editor capability-docs <包目录>` 返回的 `markdown`。运行时提供方和玩家候选从创作者检查器「世界 → 运行能力」核对。
 
-用「规则与玩法 → 插件配置」或 `worldpack editor plugin-configs <包目录>` 确认本工程可修改的条目和专页。编辑已授权插件、保留扩展字段和处理冲突见[玩法插件说明](references/gameplay-plugins.md#用工作台编辑插件配置)。
+用「设置 → 插件配置」或 `worldpack editor plugin-configs <包目录>` 确认本工程可修改的条目和专页。编辑已授权插件、保留扩展字段和处理冲突见[玩法插件说明](references/gameplay-plugins.md#用工作台编辑插件配置)。
 
 按 `editor plugin-configs` 的真实字段、引用和诊断填写配置。用 `editor operation-grants` 检查授权，`editor tests-book` 查操作参数。自定义输入只覆盖本步明确设置的值。保留原始 JSON，导出后用同份测试复验。详见[声明与试玩](references/gameplay-plugins.md#用工作台编辑插件配置)。
 
 用工作台「流程地图」或 `worldpack editor pack-flow <包目录>` 查看全包流程。多阶段、多结局作品可按[编辑器交接说明](references/editor-handoff.md)维护可选的 `creator-flow.json`。
+
+配置开局归属、容器或物品模板时，按[物品与容器的 CLI 操作](references/editor-handoff.md#物品与容器的-cli-操作)先用 `editor item-placement` 预览，再将 `saveRequest` 交给 `record-save`。查已选模块的组件目标、物理权限、时间钩子和所需服务用 `editor capabilities <包目录> --include-gameplay`。查操作具名工具和潜在冲突用 `editor operation-tool-guidance <包目录>`，实际候选需在对应协议和场景验证。
+
+使用 `editor location-exits` 预览单向出口、`editor state-references` 核对组件适用范围、`editor upgrade-check` 检查候选源包与已有存档的兼容性。请求示例与只读范围见[地点、组件和存档预检](references/editor-handoff.md#地点组件和存档预检)。
 
 先查目标程序的 `--help`。用 `editor records` 核对对象 ID，用 [simulate 单剧本推演](references/gameplay.md#推演脚本)探索动作和状态。构建提供 `accept` 时，对正式导出的完整源目录按[清单与断言示例](references/gameplay.md#交付验收)运行。按 ID 筛选用于局部回归。当前版本的交付结论、旧构建的可验范围及同版试玩，按[交接时怎样记证据](references/authoring.md#交接时怎样记证据)记录。
 

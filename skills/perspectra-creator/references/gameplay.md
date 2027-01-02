@@ -35,7 +35,9 @@
 
 ## 在柜台连续办事和交谈
 
-连续寄养时，每次 `resolve` 提交一份名册变更。用 `npc.projectResult` 为实际经手的角色投影回执，`npc.formatResult` 写出个体名、编号和游戏内领取时间。这样即使柜员当时没有开口，玩家随后问“第一只什么时候领”，她也能按自己收到的记录回答。敏感结果只向获准的角色投影。
+连续寄养时，每次 `resolve` 提交一份名册变更。用 `npc.projectResult` 为实际经手的角色投影回执，`npc.formatResult` 写出个体名、编号和游戏内领取时间。这样即使柜员当时没有开口，玩家随后问“第一只什么时候领”，她也能按自己收到的记录回答。敏感结果只向获准的角色投影。玩家已收到同一行动的可见玩法回执时，舞台以「活动结果」显示一次，真实对白另列。
+
+把回合交给角色时，给玩家留一个能在角色未行动或被规则拒绝后取回回合的选项。可参考《灯下勘查》的「收回勘查簿」。它只在轮到澄时向玩家开放，保留原来的登记次数。不要从对白推断回合已经交还。
 
 在 `worldpack.source.json` 的 `scripts.gameplay.responders` 按操作 ID 配置玩家单独执行后的回应机会。例如 `{"clinic:admit":[],"shop:order":["character:clerk"]}` 表示寄养只显示回执，下单时可由观察到此事的柜员回应。省略某个操作沿用场景调度。玩家另行开口或同时说话并行动时，仍走发言规则。编辑器的「日常交互」可选角色，CLI 的 `interaction-script-save` 可随草稿传同一张 `responders` 表，`validate` 会检查操作和角色引用。
 
@@ -58,7 +60,7 @@
 
 先运行 `worldpack editor operation-grants <包目录>` 查询工程支持的操作。新建搜查时，在共同脚本或「日常交互」只定义一次精力消耗和收获。按需加 `availability: { scope: 'world', access: 'assigned' }` 和 `tool: { presentation: 'native', name: 'search_room' }`。模型看到的名称不能用作角色授权 ID。
 
-1. 单人授权可在「角色与认知 → 操作授权」选择继承、允许或拒绝。源清单可写 `"operationGrants": {"characters":{"character:cheng":{"allow":["investigation:search"]}}}`。默认项 `default` 和含 `members` 的 `groups` 条目也接受 `allow` 和 `deny`。任一拒绝优先。
+1. 单人授权可在「角色 → 选择角色 → 操作授权」选择继承、允许或拒绝。源清单可写 `"operationGrants": {"characters":{"character:cheng":{"allow":["investigation:search"]}}}`。默认项 `default` 和含 `members` 的 `groups` 条目也接受 `allow` 和 `deny`。任一拒绝优先。
 2. 修改前保留最新 `base`，仅将它和完整 `operationGrants` 写进新请求文件。执行 `worldpack editor operation-grants-save <包目录> <请求.json>`。预检失败或发生冲突时先保留草稿，再读当前工程。
 3. 在选项或阶段出口选择「绑定操作」。只需放行时用 `allow`，要记录成功次数时用 `bind`。限活动的定义使用 `activity` 范围和 `grant`，也要检查参与者与个人授权。旧局部操作可原样保留。外部设备写入与短信不可追加活动结算。
 4. 手写活动在 `definition.bindings` 中放 `{ id: 'record', operation: { id: 'investigation:search', version: 1 }, mode: 'bind', requiresTurn: true }`，策略按角色把 `record` 列入 `operations`。`settle` 接收基础结果，返回新的 `game`、可选说明和已声明的挂载点。只有在成功结算中明确写 `audience: 'self'` 时才将 `description` 发给实际操作者，省略时仅记入活动记录。保持原来的 `resolve` 处理活动自己的局部动作，别再次扣费。

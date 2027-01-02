@@ -171,9 +171,9 @@ const ZH = {
     note: ['模型只负责扮演角色；世界里重要的事实由规则维护。代价是每个角色要单独调用模型，一轮往往要等十几秒到几十秒。'],
   },
   layers: {
-    aria: 'Perspectra 的代码分层：世界包、可替换的机制、宿主、核心；另有启动器、舞台、模型服务和 Python 记忆在不同进程里运行。',
+    aria: 'Perspectra 的代码分层：世界包、可替换的机制、宿主、核心；另有启动器、舞台、模型服务和 Node 长期记忆在不同进程里运行。',
     bands: [
-      { name: '世界包', who: '作者写，随作品分发，不需要改程序', path: 'examples/world-packs/', bg: C.authorBg, stroke: C.author, chips: ['人物与地点', '物品与状态', '活动', '剧情节奏', '舞台界面'] },
+      { name: '世界包', who: '作者写，随作品分发，不需要改程序', path: 'World Pack v5', bg: C.authorBg, stroke: C.author, chips: ['人物与地点', '物品与状态', '活动', '剧情节奏', '舞台界面'] },
       { name: '可替换的机制', who: '官方提供默认实现，玩家可在启动器里换成别的插件', path: 'packages/providers · plugins', bg: C.mechBg, stroke: C.mech, chips: ['调度', '角色循环', '记忆', '知识', '状态', '活动', '剧情节奏', '模型通道'] },
       { name: '宿主', who: '一局游戏的总装配：读脚本、绑定真实角色、交给核心提交', path: 'apps/host/src/runtime/', bg: C.hostBg, stroke: C.host, chips: ['HTTP 接口', '各机制的适配', '存档与重新生成'] },
       { name: '核心', who: '不可替换：世界事实和信息边界都在这里保证', path: 'packages/core', bg: C.coreBg, stroke: C.core, chips: ['世界事件日志', '原子提交', '角色视图', '存档与分支'] },
@@ -182,10 +182,10 @@ const ZH = {
     onlyCore: '只有核心能改世界',
     sideTitle: '各自在哪里运行',
     side: [
-      { name: '启动器', lines: ['Tauri + Vue 桌面程序', 'apps/launcher'] },
+      { name: '启动器与 Studio', lines: ['Tauri + Vue 桌面与工作台', 'apps/launcher'] },
       { name: '游戏舞台', lines: ['在系统浏览器里打开', 'packages/frontend'] },
       { name: '模型服务', lines: ['你自己的 OpenAI 兼容、', 'Anthropic 或 Gemini 接口'] },
-      { name: '长期记忆', lines: ['Python 子进程，', '可用 --memory-none 关掉'] },
+      { name: '长期记忆', lines: ['Node Worker（Ollama / E5）', '可用 --memory-none 关闭'] },
     ],
   },
 }
@@ -228,9 +228,9 @@ const EN = {
     note: ['The model plays the characters; rules keep the facts that matter. The cost: a model call per character, so a round often takes ten to tens of seconds.'],
   },
   layers: {
-    aria: 'Perspectra code layers: world packs, replaceable mechanisms, host, core; the launcher, stage, model service and Python memory run in separate processes.',
+    aria: 'Perspectra code layers: world packs, replaceable mechanisms, host, core; the launcher, stage, model service and Node long-term memory run in separate processes.',
     bands: [
-      { name: 'World pack', who: 'Written by creators and shipped with the work; no code changes needed', path: 'examples/world-packs/', bg: C.authorBg, stroke: C.author, chips: ['Cast & places', 'Items & state', 'Activities', 'Story pacing', 'Stage UI'] },
+      { name: 'World pack', who: 'Written by creators and shipped with the work; no code changes needed', path: 'World Pack v5', bg: C.authorBg, stroke: C.author, chips: ['Cast & places', 'Items & state', 'Activities', 'Story pacing', 'Stage UI'] },
       { name: 'Replaceable mechanisms', who: 'Official defaults; players can swap in other plugins from the launcher', path: 'packages/providers · plugins', bg: C.mechBg, stroke: C.mech, chips: ['Scheduler', 'Turn loop', 'Memory', 'Knowledge', 'State', 'Activities', 'Pacing', 'Model'] },
       { name: 'Host', who: 'Assembles a game: reads scripts, binds real characters, hands results to the core', path: 'apps/host/src/runtime/', bg: C.hostBg, stroke: C.host, chips: ['HTTP API', 'Mechanism adapters', 'Saves & regeneration'] },
       { name: 'Core', who: 'Not replaceable: world facts and information boundaries are guaranteed here', path: 'packages/core', bg: C.coreBg, stroke: C.core, chips: ['World event log', 'Atomic commits', 'Character views', 'Saves & branches'] },
@@ -239,10 +239,10 @@ const EN = {
     onlyCore: 'Only the core changes the world',
     sideTitle: 'Where things run',
     side: [
-      { name: 'Launcher', lines: ['Tauri + Vue desktop app', 'apps/launcher'] },
+      { name: 'Launcher & Studio', lines: ['Tauri + Vue desktop & editor', 'apps/launcher'] },
       { name: 'Game stage', lines: ['Opens in your browser', 'packages/frontend'] },
       { name: 'Model service', lines: ['Your own OpenAI-compatible,', 'Anthropic or Gemini API'] },
-      { name: 'Long-term memory', lines: ['A Python subprocess;', '--memory-none turns it off'] },
+      { name: 'Long-term memory', lines: ['Node worker (Ollama / E5);', '--memory-none turns it off'] },
     ],
   },
 }

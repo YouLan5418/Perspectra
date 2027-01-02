@@ -59,6 +59,9 @@
 
 ## 4. 创作工作台、活动编辑器与离线推演
 
+- 工作台和 CLI 通过 [物品路径](../../../apps/host/src/editor/item-placement.ts) 和 [地点出口](../../../apps/host/src/editor/location-exits.ts) 预览源包变更，沿用记录保存、冲突检查和撤销。模板由[物品快照](../../../apps/host/src/editor/item-template.ts)创建。组件及服务声明来自[已装配模块](../../../apps/host/src/editor/capability-content.ts)。
+- [创作者查询](../../../apps/host/src/runtime/creator-queries.ts)从当前分支的已提交记录读取生效的容器路径和未决外部行动。CLI 的 [save-inspect 与 upgrade-check](../../../apps/host/src/editor/upgrade-check.ts) 只在临时副本上读取关闭的故事线。编辑器 HTTP 请求不能通过这两个命令指定本机存档路径。
+
 - **一体化编辑与写锁**：可视化工作台（`worldpack editor` / Launcher“包编辑”）与无头 CLI 共用 [world-records.ts](../../../apps/host/src/editor/world-records.ts) 与 [editor-fields.ts](../../../packages/world-pack/src/editor-fields.ts)，在源包写锁与临时副本预检下修改地点开局、角色人设、初始认知、通讯录、立绘拼合图、RPG 配置、世界事件与知识条目；游戏运行期间暂停源包编辑。
 - **活动图与裁定生成**：[activity-graph.ts](../../../apps/host/src/editor/activity-graph.ts)、[activity-references.ts](../../../apps/host/src/editor/activity-references.ts) 与 [adjudication.ts](../../../apps/host/src/editor/adjudication.ts) 维护活动画布（布局导出至 `creator-layouts/`）、引用反向索引及选项 `ruling` 代码生成（见[活动编辑器](../guides/activity-editor.md)与[整包创作工作台](../guides/world-workbench.md)）。
 - **离线推演**：作者可用 `worldpack simulate <源目录> <剧本.json>` 在临时副本中以脚本模型驱动正式运行时（[scenario.ts](../../../apps/host/src/simulation/scenario.ts) · [simulation.ts](../../../apps/host/src/simulation/simulation.ts)），检查动作裁定、状态变化与角色观察；断言失败时退出码为 2。

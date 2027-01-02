@@ -254,7 +254,7 @@ Ultimately:
 
 This document describes intended product direction, not a checklist of shipped features.
 
-The project already has verifiable foundations for knowledge permissions, character memory, authoritative state changes, controlled interactions, activities, story checkpoints, world packs, custom frontends, and a launcher. Some autonomous action mechanisms are still experimental. A polished dynamic action interface, continuous daily-life scheduling, and a mature RPG/life-sim content ecosystem must **not** be presented as completed features.
+The project already has verifiable foundations covering knowledge isolation, Node long-term memory (Ollama / offline E5), authoritative world-state adjudication, unified operations and shared state, activities and optional gameplay packs (RPG / TRPG / Cards), story checkpoints and timeline branching, World Pack v5, the Perspectra Studio full-pack workbench, the World Frame Debugger, custom frontends, the desktop Launcher, Cordis plugin seams, and experimental external bridges (Carrier Bridge, local MCP bridge, and environment mode). At the same time, long-session real-model stability, continuous daily-life scheduling, and a mature long-form RPG/life-sim content ecosystem still require further iteration and live validation and must **not** be presented as finished capabilities.
 
 **Future work should be judged not by how many agent mechanisms it adds, but by whether it improves the game players experience and makes creation easier.**
 
