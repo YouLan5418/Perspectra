@@ -3,12 +3,41 @@ import {
   currentLocation,
   currentSceneStates,
   interactionFacts,
+  MAX_CONTAINER_DEPTH,
+  type ObjectAccess,
+  type ObjectParent,
   worldFactIndex,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
 import { activityProgress, characterVisibleItems, SceneDecisionService } from '@perspectra/core'
-import { WorldStore, CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
+import { WorldStore, CharacterRuntimeAvailabilityService, type ComponentTarget } from '@perspectra/core/store'
+
+export interface GameplayObject {
+  readonly parent: ObjectParent
+  readonly access?: ObjectAccess
+  readonly templateId?: string
+}
+
+/** 保持旧世界视图的字段不变，组件视野独立沿父链检查。透明仅授予视野。 */
+export function componentVisibility(
+  object: (id: string) => GameplayObject | undefined,
+  observerId: string,
+  locationId: string | undefined,
+  mode: 'visible' | 'reachable' = 'visible',
+) {
+  return (target: ComponentTarget) => {
+    let parent: ObjectParent = target
+    for (let depth = 0; parent.kind === 'entity'; depth++) {
+      if (depth > MAX_CONTAINER_DEPTH) return false
+      const entity = object(parent.id)
+      if (!entity || (depth && !entity.access?.open && !(mode === 'visible' && entity.access?.transparent)))
+        return false
+      parent = entity.parent
+    }
+    return parent.kind === 'location' ? parent.id === locationId : parent.id === observerId
+  }
+}
 
 /** Anything that can fold status truth from a prefix. */
 export interface StatusTruthReader {

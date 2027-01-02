@@ -22,6 +22,7 @@ import {
   type ActionAffordance,
   canonicalizeWorldJson,
   hashWorldJson,
+  jsonTextAt,
   MESSAGE_DEFINITION_ID,
   messageParameters,
   type CharacterId,
@@ -54,20 +55,25 @@ import {
 } from '@perspectra/core/runtime'
 import {
   currentLocation,
+  MAX_CONTAINER_DEPTH,
+  type ObjectParent,
+  type CompiledWorldManifest,
   type RulebookEvent,
   type RulebookResolution,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { withDrafts } from '@perspectra/core/store'
+import { foldEvents, withDrafts, type ComponentTarget } from '@perspectra/core/store'
+import { ComponentState } from './component-state.ts'
 import {
   StatusState,
   statusObject,
   statusExact,
+  statusStrings,
   statusData,
   statusSnapshot,
   type StatusSource,
 } from './status-state.ts'
-import { statusPlaceView } from './world-view.ts'
+import { componentVisibility, statusPlaceView, type GameplayObject } from './world-view.ts'
 import {
   bindStateReferences,
   unlinkStateReferences,
@@ -139,6 +145,7 @@ interface Computation {
   readonly sourceCycleId?: string
   readonly recipients: readonly string[]
   readonly provenance: WeakMap<object, Proposal>
+  creations?: number
   readonly activityKey?: string
   readonly targetId?: string
   presentation?: {
@@ -202,6 +209,54 @@ function stableId(value: string): void {
     throw new TypeError('GAMEPLAY_ID_INVALID: expected a stable identifier')
 }
 
+// M1 的物理索引尚不含动态事件。只在使用对象效果或组件时读取这一候选前缀。
+function gameplayObjects(manifest: CompiledWorldManifest) {
+  const specs = new Map(manifest.entities.map(row => [row.entityId, row]))
+  return foldEvents<Map<string, GameplayObject | null>>((previous, events, start) => {
+    let objects = previous ?? new Map<string, GameplayObject | null>()
+    for (let i = start; i < events.length; i++) {
+      const event = events[i]!
+      if (!event.eventType.startsWith('entity.')) continue
+      const row = event.data as WorldJsonObject
+      const id = row.entityId as string
+      const old = objects.get(id)
+      if (old === null) continue
+      let next: GameplayObject | null
+      if (event.eventType === 'entity.created' || event.eventType === 'entity.upsert') {
+        if (old) continue
+        const spec = specs.get(id)
+        const templateId = (row.templateId as string | undefined) ?? spec?.templateId
+        const access = (row.access as GameplayObject['access']) ?? spec?.access
+        const parent =
+          (row.parent as ObjectParent | undefined) ??
+          spec?.parent ??
+          (typeof row.holderId === 'string'
+            ? ({ kind: 'character', id: row.holderId } as const)
+            : ({ kind: 'location', id: row.locationId as string } as const))
+        next = { parent, ...(templateId && { templateId }), ...(access && { access }) }
+      } else if (!old) continue
+      else if (event.eventType === 'entity.removed') next = null
+      else if (event.eventType === 'entity.reparented')
+        next = { ...old, parent: row.toParent as unknown as ObjectParent }
+      else if (event.eventType === 'entity.access-changed' && old.access)
+        next = { ...old, access: { ...old.access, open: row.toOpen as boolean } }
+      else if (event.eventType === 'entity.taken' || event.eventType === 'entity.transferred') {
+        const holder = event.eventType === 'entity.taken' ? row.characterId : row.toHolderId
+        next = {
+          ...old,
+          parent:
+            typeof holder === 'string'
+              ? { kind: 'character', id: holder }
+              : { kind: 'location', id: row.toLocationId as string },
+        }
+      } else continue
+      if (objects === previous) objects = new Map(objects)
+      objects.set(id, next)
+    }
+    return objects
+  })
+}
+
 interface AffordanceViews {
   project(module: Module): WorldJsonObject
   world(): WorldJsonObject
@@ -212,6 +267,11 @@ interface AffordanceViews {
 /** Core-owned registration, projections and synchronous adjudication. It never evaluates script text. */
 export class GameplayRuntime {
   readonly #modules = new Map<string, Module>()
+  readonly #components = new Map<Module, ComponentState>()
+  #readObjects?: ReturnType<typeof gameplayObjects>
+  #objects(events: readonly RulebookEvent[]) {
+    return (this.#readObjects ??= gameplayObjects(this.options.manifest))(events)
+  }
   #stateLinks: ReturnType<typeof bindStateReferences> = new Map()
   readonly #writeOrigins = new WeakMap<WorldEventDraft, ReadonlyMap<string, string>>()
   readonly #characterIds: ReadonlySet<string>
@@ -453,6 +513,7 @@ export class GameplayRuntime {
     }
     const data: RuntimeDefinition = {
       ...raw,
+      ...(raw.components !== undefined ? { components: readonlyData(raw.components) } : {}),
       states: copy(raw.states ?? []),
       ...(raw.stateReferences === undefined
         ? {}
@@ -485,7 +546,7 @@ export class GameplayRuntime {
           throw new TypeError('GAMEPLAY_ACTIVITY_HOOK_INVALID: ' + raw.id)
         return { ...hook }
       }),
-      ...(raw.physicalEffects ? { physicalEffects: copy(raw.physicalEffects) } : {}),
+      ...(raw.physicalEffects ? { physicalEffects: readonlyData(raw.physicalEffects) } : {}),
       ...(raw.statusPolicy
         ? {
             statusPolicy: {
@@ -509,6 +570,12 @@ export class GameplayRuntime {
       methods: raw.methods ?? [],
       restrictions: (raw.restrictions ?? []).map(rule => ({ ...rule, operations: copy(rule.operations) })),
       wakeupSources: (raw.wakeupSources ?? []).map(source => ({ id: source.id, nominate: source.nominate })),
+    }
+    const components = data.components !== undefined ? new ComponentState(data.components) : undefined
+    if (components && data.components!.some(({ key }) => [...this.#components.values()].some(state => state.has(key))))
+      throw new TypeError('GAMEPLAY_DUPLICATE_COMPONENT')
+    if (data.physicalEffects) {
+      for (const [name, ids] of Object.entries(data.physicalEffects)) statusStrings(ids, name)
     }
     const module: Module = {
       definition: data,
@@ -596,6 +663,7 @@ export class GameplayRuntime {
     if (!Array.isArray(issues) || issues.length) throw new TypeError('GAMEPLAY_CONFIG_REJECTED: ' + data.id)
     const unregister = this.operations.register(module, operations)
     this.#modules.set(data.id, module)
+    if (components) this.#components.set(module, components)
     const derives = data.afterAction || data.activityHooks?.length
     if (derives) this.#indexHooks()
     for (const [key, validate] of activityValidators) this.#activityValidators.set(key, validate)
@@ -607,6 +675,7 @@ export class GameplayRuntime {
       active = false
       for (const remove of hooks.reverse()) remove()
       this.#modules.delete(data.id)
+      this.#components.delete(module)
       unlinkStateReferences(this.#stateLinks, module)
       if (derives) this.#indexHooks()
       for (const key of activityKeys) this.#activityValidators.delete(key)
@@ -702,6 +771,31 @@ export class GameplayRuntime {
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
     this.#ready()
     return [...this.#modules.values()].flatMap(module => module.state.known(events, observerId))
+  }
+  #visibility(events: readonly RulebookEvent[], observerId: string) {
+    const objects = this.#objects(events)
+    return componentVisibility(id => objects.get(id) ?? undefined, observerId, currentLocation(events, observerId))
+  }
+  // 规则只读取自己声明且行动者获知的组件，派生钩子共享的基础世界视图保持不变。
+  #componentWorld(module: Module, events: readonly RulebookEvent[], actorId: CharacterId, world: WorldJsonObject) {
+    const state = this.#components.get(module)
+    if (!state) return world
+    const knownComponents = state.known(events, actorId, this.#visibility(events, actorId))
+    return knownComponents.length ? readonlyData({ ...world, knownComponents }) : world
+  }
+  knownComponents(
+    events: readonly RulebookEvent[],
+    observerId: string,
+    isTargetVisible?: (target: ComponentTarget) => boolean,
+  ) {
+    this.#ready()
+    if (!this.#components.size) return []
+    const visible = isTargetVisible ?? this.#visibility(events, observerId)
+    return [...this.#components.values()].flatMap(state => state.known(events, observerId, visible))
+  }
+  componentTruth(events: readonly RulebookEvent[]) {
+    this.#ready()
+    return [...this.#components.values()].flatMap(state => state.truth(events))
   }
   /** Read-only merged status truth across mounted gameplay modules (never exposed to character prompts). */
   truth(events: readonly RulebookEvent[]): StatusTruth {
@@ -1401,9 +1495,13 @@ export class GameplayRuntime {
     this.#ready()
     if (!this.options.manifest.characters.some(character => character.characterId === actorId))
       throw new TypeError('GAMEPLAY_CONTEXT_ACTOR_MISSING')
+    const visible = this.#components.size ? this.#visibility(events, actorId) : undefined
     const modules = [...this.#modules.values()].map(module => ({
       moduleId: module.definition.id,
       known: module.state.known(events, actorId),
+      ...(this.#components.has(module)
+        ? { knownComponents: this.#components.get(module)!.known(events, actorId, visible) }
+        : {}),
       ...(module.definition.projectState ? { state: this.#project(module, events, actorId, true) } : {}),
     }))
     const active = [...activityProgress(events)].find(
@@ -1521,7 +1619,12 @@ export class GameplayRuntime {
     const activityKey = definition.activity?.key
     const activity = activityKey ? activityProgress(computation.events).get(activityKey) : undefined
     const state = readonlyData(this.#project(module, computation.events, computation.actorId))
-    const world = readonlyData(this.#world(computation.events, computation.actorId))
+    const world = this.#componentWorld(
+      module,
+      computation.events,
+      computation.actorId,
+      readonlyData(this.#world(computation.events, computation.actorId)),
+    )
     const truth = readonlyData(this.#truth(module, computation.events))
     const compute = this.#compute(computation)
     let capabilityActive = true
@@ -1573,6 +1676,134 @@ export class GameplayRuntime {
     }
   }
 
+  #objectEffect(
+    module: Module,
+    effect: Extract<GameplayEffect, { kind: 'object' }>,
+    computation: Computation,
+    prefix: readonly RulebookEvent[],
+  ): WorldEventDraft {
+    const { actorId, actionId } = computation
+    const { id: sourceModuleId, physicalEffects: rights } = module.definition
+    const source = { characterId: actorId, interactionId: actionId, sourceModuleId }
+    const objects = this.#objects(prefix)
+    const location = currentLocation(prefix, actorId)
+    const reachable = componentVisibility(id => objects.get(id) ?? undefined, actorId, location, 'reachable')
+    const canMove = (id: string) => rights?.entities?.includes(id) || reachable({ kind: 'entity', id })
+    const parentFor = (parent: ObjectParent, moving?: string) => {
+      statusExact(statusObject(parent), ['kind', 'id'])
+      const { kind, id } = parent
+      jsonTextAt(id, 'parent.id')
+      if (kind === 'location') {
+        if (!this.#locationIds.has(id)) throw new TypeError('GAMEPLAY_PARENT_LOCATION_INVALID')
+      } else if (kind === 'character') {
+        if (!this.#characterIds.has(id) || (id !== actorId && !rights?.characters?.includes(id)))
+          throw new TypeError('GAMEPLAY_PARENT_CHARACTER_INVALID')
+      } else if (kind === 'entity') {
+        if (!objects.get(id)?.access?.open || !canMove(id)) throw new TypeError('GAMEPLAY_CONTAINER_NOT_REACHABLE')
+        let count = 0
+        for (const item of objects.values()) if (item?.parent.kind === 'entity' && item.parent.id === id) count++
+        if (count >= 64) throw new RangeError('GAMEPLAY_CONTAINER_FULL')
+        // 移动子树时，最深的后代也必须在深度限制内。
+        const checkDepth = (cursor: ObjectParent) => {
+          for (let depth = 0; cursor.kind === 'entity'; depth++) {
+            const ancestor = objects.get(cursor.id)
+            if (!ancestor?.access || depth >= MAX_CONTAINER_DEPTH) throw new TypeError('GAMEPLAY_CONTAINER_DEPTH')
+            cursor = cursor.id === moving ? parent : ancestor.parent
+          }
+        }
+        checkDepth(parent)
+        if (moving && objects.get(moving)?.access)
+          for (const item of objects.values()) if (item) checkDepth(item.parent)
+      } else throw new TypeError('GAMEPLAY_PARENT_INVALID')
+      return { kind, id }
+    }
+    const appearance = (kind: string) => {
+      if (typeof kind !== 'string' || !kind.trim() || kind.length > 500)
+        throw new TypeError('GAMEPLAY_APPEARANCE_INVALID')
+      return kind
+    }
+    if (effect.op === 'create') {
+      const { templateId } = effect
+      const template = this.options.manifest.entityTemplates?.find(row => row.templateId === templateId)
+      if (!template || !rights?.createTemplates?.includes(templateId))
+        throw new TypeError('GAMEPLAY_CREATE_NOT_DECLARED')
+      const ordinal = computation.creations ?? 0
+      if (ordinal >= 8 || [...objects.values()].filter(Boolean).length >= 512)
+        throw new RangeError('GAMEPLAY_CREATE_LIMIT')
+      computation.creations = ordinal + 1
+      const entityId =
+        'entity:' + hashWorldJson('v2-dynamic-entity-id/v1', { actionId, ordinal, sourceModuleId }).slice(7, 23)
+      if (objects.has(entityId)) throw new TypeError('GAMEPLAY_ENTITY_ID_REUSED')
+      const name = effect.name ?? template.name
+      const access = effect.access ?? template.access
+      if (access !== undefined) {
+        statusExact(statusObject(access), ['open', 'transparent'])
+        if (typeof access.open !== 'boolean' || typeof access.transparent !== 'boolean')
+          throw new TypeError('GAMEPLAY_ACCESS_INVALID')
+      }
+      return {
+        eventType: 'entity.created',
+        eventVersion: 1,
+        data: {
+          ...source,
+          entityId,
+          templateId,
+          kind: appearance(effect.appearance ?? template.kind),
+          parent: parentFor(effect.parent),
+          ...(name === undefined ? {} : { name: jsonTextAt(name, 'entity.name') }),
+          ...(access && { access }),
+        },
+      }
+    }
+    const { entityId } = effect
+    const entity = objects.get(entityId)
+    if (!entity) throw new TypeError('GAMEPLAY_ENTITY_NOT_LIVE')
+    const { parent, templateId, access } = entity
+    const fromParent = { ...parent }
+    if (effect.op === 'set-access') {
+      if (
+        !access ||
+        !(rights?.containers?.includes(entityId) || (templateId && rights?.containers?.includes(templateId)))
+      )
+        throw new TypeError('GAMEPLAY_ACCESS_NOT_DECLARED')
+      if (typeof effect.open !== 'boolean' || effect.open === access.open)
+        throw new TypeError('GAMEPLAY_ACCESS_INVALID')
+      return {
+        eventType: 'entity.access-changed',
+        eventVersion: 1,
+        data: { ...source, entityId, fromOpen: access.open, toOpen: effect.open },
+      }
+    }
+    if (effect.op === 'remove') {
+      if (
+        !(rights?.removeEntities?.includes(entityId) || (templateId && rights?.removeTemplates?.includes(templateId)))
+      )
+        throw new TypeError('GAMEPLAY_REMOVE_NOT_DECLARED')
+      for (const item of objects.values())
+        if (item?.parent.kind === 'entity' && item.parent.id === entityId)
+          throw new TypeError('GAMEPLAY_CONTAINER_NOT_EMPTY')
+      return { eventType: 'entity.removed', eventVersion: 1, data: { ...source, entityId, fromParent } }
+    }
+    if (!canMove(entityId)) throw new TypeError('GAMEPLAY_ITEM_NOT_REACHABLE')
+    if (effect.op === 'reparent') {
+      const toParent = parentFor(effect.toParent, entityId)
+      if (toParent.kind === parent.kind && toParent.id === parent.id) throw new TypeError('GAMEPLAY_PARENT_UNCHANGED')
+      return { eventType: 'entity.reparented', eventVersion: 1, data: { ...source, entityId, fromParent, toParent } }
+    }
+    if (effect.op !== 'set-kind') throw new TypeError('GAMEPLAY_OBJECT_OPERATION_INVALID')
+    return {
+      eventType: 'entity.upsert',
+      eventVersion: 1,
+      data: {
+        entityId,
+        kind: appearance(effect.appearance),
+        locationId: parent.kind === 'location' ? parent.id : null,
+        ...(parent.kind === 'character' ? { holderId: parent.id } : {}),
+        ...(parent.kind === 'entity' ? { parent: fromParent } : {}),
+      },
+    }
+  }
+
   #effects(
     proposals: readonly Proposal[],
     computation: Computation,
@@ -1606,7 +1837,40 @@ export class GameplayRuntime {
     const activities = new Set<string>()
     for (const { module, effect, operation, hook } of proposals)
       this.#call(module, 'validateEffect', () => {
-        if (effect.kind === 'status-result') {
+        if (effect.kind === 'object') {
+          events.push(this.#objectEffect(module, effect, computation, withDrafts(computation.events, events)))
+        } else if (effect.kind === 'component') {
+          const state = this.#components.get(module)
+          if (!state) throw new TypeError('GAMEPLAY_COMPONENT_NOT_OWNED')
+          const prefix = withDrafts(computation.events, events)
+          const objects = this.#objects(prefix)
+          const scene = effect.reveals?.length ? this.#scene(prefix, computation.actorId) : []
+          const recipients = computation.recipients.filter(id => scene.includes(id))
+          const object = (id: string) => objects.get(id) ?? undefined
+          const reveals = state.validateEvent(prefix, effect, recipients, {
+            locationIds: this.#locationIds,
+            object,
+            visibleTo: (id, target) => componentVisibility(object, id, currentLocation(prefix, id))(target),
+          })
+          const source =
+            sourceCycleId !== undefined
+              ? { kind: 'cycle', cycleId: sourceCycleId }
+              : { kind: 'operation', operation, actorId: computation.actorId }
+          events.push({
+            eventType: 'component.updated',
+            eventVersion: 1,
+            data: {
+              source: {
+                ...source,
+                moduleId: module.definition.id,
+                ...(computation.activityKey ? { activityKey: computation.activityKey } : {}),
+              },
+              changes: effect.changes,
+              reveals,
+              ...(effect.description === undefined ? {} : { description: effect.description }),
+            },
+          })
+        } else if (effect.kind === 'status-result') {
           if (cycle) throw new TypeError('GAMEPLAY_OPERATION_RESULT_OUTSIDE_OPERATION')
           const result = parseStatusOperationResult(
             effect.result,
@@ -1881,6 +2145,12 @@ export class GameplayRuntime {
             if (
               (cycle && !(cycleMoves && event.eventType === 'character.moved')) ||
               !['character.moved', 'entity.transferred', 'entity.taken', 'entity.upsert'].includes(event.eventType)
+            )
+              throw new TypeError('GAMEPLAY_EVENT_NOT_ALLOWED')
+            // 旧外观事件不得夹带容器、模板或父节点写入。
+            if (
+              event.eventType === 'entity.upsert' &&
+              ['access', 'parent', 'templateId'].some(key => Object.hasOwn(data, key))
             )
               throw new TypeError('GAMEPLAY_EVENT_NOT_ALLOWED')
             if (
@@ -2794,7 +3064,8 @@ export class GameplayRuntime {
         beforeWorld: readonlyData(this.#world(computation.events, computation.actorId)),
         candidateWorld: readonlyData(this.#world(arrival, computation.actorId)),
       }
-      const { beforeWorld, candidateWorld } = worldViews
+      const beforeWorld = this.#componentWorld(module, computation.events, computation.actorId, worldViews.beforeWorld)
+      const candidateWorld = this.#componentWorld(module, arrival, computation.actorId, worldViews.candidateWorld)
       const before = readonlyData(this.#project(module, computation.events, computation.actorId))
       const candidateState = readonlyData(this.#project(module, candidate, computation.actorId))
       for (const { point, derive } of hooks)

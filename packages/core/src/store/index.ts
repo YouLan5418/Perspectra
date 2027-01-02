@@ -1,4 +1,5 @@
 export { foldEvents, isCommittedPrefix, withDrafts } from './event-read-scope.ts'
+export * from './component-index.ts'
 export * from './character-view.ts'
 export * from './cognition-projection.ts'
 export * from './character-runtime.ts'
