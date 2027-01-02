@@ -1,9 +1,10 @@
 import type { PlayerPanel, PlayerView } from './player-view.ts'
 
-type StatusView = Pick<PlayerView, 'statusBar' | 'panels' | 'history'>
+type StatusView = Pick<PlayerView, 'statusBar' | 'panels' | 'history' | 'components'>
 type StatusSnapshot = {
   statusBar: NonNullable<PlayerView['statusBar']>
   panels: NonNullable<PlayerView['panels']>
+  components?: NonNullable<PlayerView['components']>
 }
 
 /** Embedded with toString, so all runtime helpers live here. A live view may withdraw an
@@ -15,8 +16,12 @@ export function createStatusPlayback() {
   let wasSettled = false
 
   const helpers = {
-    rowId(entry: { holderId: string | null; key: string }) {
-      return JSON.stringify([entry.holderId, entry.key])
+    rowId(entry: NonNullable<PlayerView['statusBar']>[number]) {
+      const scope = entry.target?.kind ?? entry.scope ?? (entry.holderId === null ? 'world' : 'character')
+      return JSON.stringify([scope, entry.target?.id ?? entry.holderId, entry.key])
+    },
+    componentId(entry: NonNullable<PlayerView['components']>[number]) {
+      return JSON.stringify([entry.target.kind, entry.target.id, entry.key])
     },
   }
 
@@ -32,7 +37,11 @@ export function createStatusPlayback() {
       wasSettled = settled
       if (settled) {
         history = view.history.map(row => JSON.stringify(row))
-        current = structuredClone({ statusBar: view.statusBar ?? [], panels: view.panels ?? [] })
+        current = structuredClone({
+          statusBar: view.statusBar ?? [],
+          panels: view.panels ?? [],
+          ...(view.components?.length ? { components: view.components } : {}),
+        })
       } else if (current) {
         if (history.some((row, index) => row !== JSON.stringify(view.history[index]))) {
           current = null
@@ -41,7 +50,10 @@ export function createStatusPlayback() {
         }
         const visibleStatus = new Set((view.statusBar ?? []).map(helpers.rowId))
         const visiblePanels = new Map((view.panels ?? []).map(panel => [panel.id, panel]))
+        const visibleComponents = current.components && new Set(view.components?.map(helpers.componentId))
+        const components = current.components?.filter(row => visibleComponents?.has(helpers.componentId(row)))
         current = {
+          ...(components?.length ? { components } : {}),
           statusBar: current.statusBar.filter(row => visibleStatus.has(helpers.rowId(row))),
           panels: current.panels.flatMap<PlayerPanel>(panel => {
             const visible = visiblePanels.get(panel.id)

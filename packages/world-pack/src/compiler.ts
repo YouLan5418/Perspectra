@@ -7,10 +7,13 @@ import {
   compareWorldText,
   deterministicId,
   hashWorldJson,
+  isJsonObject,
   CONTEXT_PROFILES,
   RUNTIME_REGISTRY_LOCKS,
   BASIC_VOCABULARY_LOCKS,
   type InteractionCatalogV3,
+  type EntitySpec,
+  type LocationSpec,
   type WorldHash,
   type WorldEventDraft,
   type WorldJsonObject,
@@ -44,9 +47,7 @@ import {
   type WorldPackCharacterCognitionSourceV2,
   type WorldPackCharacterMemorySourceV2,
   type WorldPackCharacterSourceV2,
-  type WorldPackCompiledContentV2,
   type WorldPackDocumentSourceV2,
-  type WorldPackLocationSource,
   type WorldPackMarkdownContent,
   type WorldPackPlayerSlotSource,
   type WorldPackPluginLock,
@@ -393,13 +394,83 @@ function validateCognitionCapacity(
   }
 }
 
-function validateV2References(content: WorldPackCompiledContentV2): void {
+// 仅在合并所有分片后解析引用。先验证父链，再按深度稳定排序，清单本身保持 ID 顺序。
+type SpatialContent = Pick<CompiledWorldManifestV10, 'locations' | 'entities' | 'entityTemplates'>
+
+function genesisEntities(
+  { entities, entityTemplates }: SpatialContent,
+  holders: ReadonlySet<string>,
+): readonly EntitySpec[] {
+  if (!entities.some(row => row.parent || row.templateId)) return entities
+  const templates = new Set(entityTemplates?.map(row => row.templateId))
+  const byId = new Map(entities.map(row => [row.entityId, row]))
+  const children = new Map<string, number>()
+  const depth = new Map<string, number>()
+  for (const [index, entity] of entities.entries()) {
+    const invalid = (message: string): never =>
+      failWorldPackContract(
+        'PACK_REFERENCE_INVALID',
+        'entities',
+        `/entities/${index}`,
+        `${entity.entityId}: ${message}`,
+      )
+    if (entity.templateId !== undefined && !templates.has(entity.templateId))
+      invalid(`unknown template ${entity.templateId}`)
+    const parent = entity.parent
+    if (!parent) continue
+    if (parent.kind === 'location' && parent.id !== entity.locationId) invalid('parent location must match locationId')
+    if (parent.kind === 'character' && !holders.has(parent.id)) invalid(`unknown character ${parent.id}`)
+    if (parent.kind !== 'entity') continue
+    const count = (children.get(parent.id) ?? 0) + 1
+    if (count > 64)
+      failWorldPackContract(
+        'PACK_LIMIT_EXCEEDED',
+        'entities',
+        `/entities/${index}/parent`,
+        'container exceeds 64 children',
+      )
+    children.set(parent.id, count)
+    let level = 0
+    let current = entity
+    while (current.parent?.kind === 'entity') {
+      if (current.parent.id === entity.entityId) invalid('cyclic entity parent')
+      if (++level > 4)
+        failWorldPackContract(
+          'PACK_LIMIT_EXCEEDED',
+          'entities',
+          `/entities/${index}/parent`,
+          'cyclic parent or nesting depth exceeds 4',
+        )
+      const container = byId.get(current.parent.id)
+      if (!container?.access) return invalid(`unknown or non-container parent ${current.parent.id}`)
+      current = container
+    }
+    depth.set(entity.entityId, level)
+  }
+  return depth.size
+    ? [...entities].sort((a, b) => (depth.get(a.entityId) ?? 0) - (depth.get(b.entityId) ?? 0))
+    : entities
+}
+
+function validateV2References(content: WorldPackCompiledContentV5): readonly EntitySpec[] {
   const locations = new Set(content.locations.map(value => value.locationId))
   const entities = new Set(content.entities.map(value => value.entityId))
   const characters = new Map(content.characters.map(value => [value.characterId, value]))
   const characterIds = new Set<string>(characters.keys())
   const markdown = new Map(content.markdown.map(value => [value.path, value.text]))
   const activeMembership = new Set<string>()
+  for (const [index, location] of content.locations.entries()) {
+    const { exits }: LocationSpec = location
+    for (const exit of exits ?? []) {
+      if (!locations.has(exit))
+        failWorldPackContract(
+          'PACK_REFERENCE_INVALID',
+          'locations',
+          `/locations/${index}/exits`,
+          `unknown exit ${exit}`,
+        )
+    }
+  }
   for (const character of content.characters) {
     if (character.initialLocationId !== null && !locations.has(character.initialLocationId)) {
       failWorldPackContract(
@@ -577,6 +648,7 @@ function validateV2References(content: WorldPackCompiledContentV2): void {
     }
     reserve('documents', document.documentId, document.characterIds.length, bytes)
   }
+  return genesisEntities(content, characterIds)
 }
 
 type CognitionSeedKind =
@@ -858,6 +930,36 @@ function genesisCognitionEvents(pack: CompiledWorldPackV5): readonly WorldEventD
   return events
 }
 
+// 仅补齐源文件省略的地点，不覆盖显式值。分片可前向引用，补齐后仍须通过完整的结构与引用校验。
+function inferEntityLocations(
+  files: readonly { input: WorldJsonValue }[],
+  characters: readonly WorldPackCharacterSourceV3[],
+) {
+  const rows: Record<string, unknown>[] = []
+  for (const { input } of files) {
+    if (!isJsonObject(input) || !Array.isArray(input.entities)) continue
+    for (const row of input.entities) if (isJsonObject(row)) rows.push(row)
+  }
+  if (!rows.some(row => row.locationId === undefined)) return
+  const byId = new Map(rows.map(row => [row.entityId, row]))
+  const heldAt = new Map<string, string | null>(characters.map(row => [row.characterId, row.initialLocationId]))
+  function location(row: Record<string, unknown> | undefined, depth: number): unknown {
+    if (!row || depth > 4) return undefined
+    if (row.locationId !== undefined) return row.locationId
+    const parent = row.parent
+    if (!isJsonObject(parent) || typeof parent.id !== 'string') return undefined
+    if (parent.kind === 'location') return parent.id
+    if (parent.kind === 'character') return heldAt.get(parent.id)
+    if (parent.kind === 'entity') return location(byId.get(parent.id), depth + 1)
+    return undefined
+  }
+  for (const row of rows) {
+    if (row.locationId !== undefined) continue
+    const id = location(row, 0)
+    if (typeof id === 'string') row.locationId = id
+  }
+}
+
 async function compileV5Source(
   sourceDirectory: string,
   options: WorldPackCompileOptionsV5,
@@ -900,12 +1002,12 @@ async function compileV5Source(
     await loadJson(root, manifest.worldFile, manifestFile, budget),
     manifest.worldFile,
   )
-  const locations: WorldPackLocationSource[] = []
+  const locations: LocationSpec[] = []
   for (const file of [...manifest.locationFiles].sort(compareText))
     locations.push(...parseWorldPackLocationsSource(await loadJson(root, file, manifestFile, budget), file).locations)
-  const entities: WorldPackEntitySourceV2[] = []
+  const entityFiles = []
   for (const file of [...manifest.entityFiles].sort(compareText)) {
-    entities.push(...parseWorldPackEntitiesSourceV2(await loadJson(root, file, manifestFile, budget), file).entities)
+    entityFiles.push({ file, input: await loadJson(root, file, manifestFile, budget) })
   }
   const characters: WorldPackCharacterSourceV3[] = []
   for (const file of [...manifest.characterFiles].sort(compareText)) {
@@ -913,6 +1015,15 @@ async function compileV5Source(
       ...parseWorldPackCharactersSourceV3(await loadJson(root, file, manifestFile, budget), file).characters,
     )
   }
+  inferEntityLocations(entityFiles, characters)
+  const entities: WorldPackEntitySourceV2[] = []
+  let entityTemplates: NonNullable<CompiledWorldManifestV10['entityTemplates']>[number][] | undefined
+  for (const { file, input } of entityFiles) {
+    const source = parseWorldPackEntitiesSourceV2(input, file)
+    entities.push(...source.entities)
+    if (source.templates) (entityTemplates ??= []).push(...source.templates)
+  }
+  entityTemplates?.sort((a, b) => compareText(a.templateId, b.templateId))
   const scenes: WorldPackSceneSourceV2[] = []
   for (const file of [...manifest.sceneFiles].sort(compareText))
     scenes.push(...parseWorldPackScenesSourceV2(await loadJson(root, file, manifestFile, budget), file).scenes)
@@ -1044,6 +1155,7 @@ async function compileV5Source(
     world,
     locations,
     entities,
+    ...(entityTemplates === undefined ? {} : { entityTemplates }),
     characters,
     scenes,
     playerSlots,
@@ -1106,7 +1218,8 @@ export class WorldPackCompilerV5 {
    * rather than a new content vocabulary.
    */
   adaptToWorldSpec(packInput: unknown, options: WorldPackRuntimeOptions): CompiledWorldSpec {
-    const pack = verifyCompiledWorldPackV5(packInput)
+    const { pack, ordered } = verifyPack(packInput)
+    const { entityTemplates }: SpatialContent = pack.content
     const player = pack.content.playerSlots[0]!
     const characters: readonly ContentPackCharacterSpecV2[] = pack.content.characters.map(character => ({
       characterId: character.characterId,
@@ -1130,6 +1243,7 @@ export class WorldPackCompilerV5 {
       registries: characterInteractionManifestRegistries(),
       locations: pack.content.locations,
       entities: pack.content.entities,
+      ...(entityTemplates === undefined ? {} : { entityTemplates }),
       characters,
       scenes,
       goals: [],
@@ -1181,11 +1295,14 @@ export class WorldPackCompilerV5 {
       hashVersion: 'sha256/v1',
     }
     const manifestHash = hashWorldJson('compiled-world-manifest', manifest)
+    const upserts = ordered.map(value => ({ eventType: 'entity.upsert', eventVersion: 1, data: value }))
+    // 初始持有需要先创建角色。旧包仍保持物品在角色之前的事件序列。
+    const held = ordered.some(value => value.parent?.kind === 'character')
     const genesisEvents: readonly WorldEventDraft[] = [
       { eventType: 'world.created', eventVersion: 1, data: { specHash } },
       { eventType: 'world.manifest-locked', eventVersion: 1, data: { manifestHash, genesisPlanHash } },
       ...pack.content.locations.map(value => ({ eventType: 'location.upsert', eventVersion: 1, data: value })),
-      ...pack.content.entities.map(value => ({ eventType: 'entity.upsert', eventVersion: 1, data: value })),
+      ...(held ? [] : upserts),
       ...characters.flatMap(value => [
         { eventType: 'character.created', eventVersion: 1, data: { ...value, lifecycleState: 'active' } },
         ...(value.lifecycle === 'active'
@@ -1202,6 +1319,7 @@ export class WorldPackCompilerV5 {
               },
             ]),
       ]),
+      ...(held ? upserts : []),
       ...scenes.map(value => ({
         eventType: 'scene.upsert',
         eventVersion: 1,
@@ -1274,7 +1392,7 @@ function validateInteractionTargets(pack: CompiledWorldPackV5): void {
   }
 }
 
-export function verifyCompiledWorldPackV5(input: unknown): CompiledWorldPackV5 {
+function verifyPack(input: unknown) {
   const pack = parseCompiledWorldPackV5(input)
   const { packHash: claimedHash, ...unsigned } = pack
   if (packHashV5(unsigned) !== claimedHash)
@@ -1284,10 +1402,14 @@ export function verifyCompiledWorldPackV5(input: unknown): CompiledWorldPackV5 {
       '/packHash',
       'does not match the compiled v5 envelope content',
     )
-  validateV2References(pack.content)
+  const ordered = validateV2References(pack.content)
   validateOperationRecipients(pack)
   validateInteractionTargets(pack)
-  return pack
+  return { pack, ordered }
+}
+
+export function verifyCompiledWorldPackV5(input: unknown): CompiledWorldPackV5 {
+  return verifyPack(input).pack
 }
 
 /** Canonical bytes for the immutable worldpack/v5 artifact. */

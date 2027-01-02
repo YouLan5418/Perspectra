@@ -1,4 +1,5 @@
 import type { RulebookEvent } from '@perspectra/core/kernel'
+import type { PlayerView } from '@perspectra/frontend'
 import type { CommunicationRuntime } from './communication-runtime.ts'
 import type { StatusRuntime } from './status-runtime.ts'
 
@@ -30,7 +31,9 @@ export function statusValueText(value: unknown, names: ReadonlyMap<string, strin
 
 /** What the player sees of the pack's status: operations under the same rules as an NPC, the bar and the drawer. */
 export function projectStatus<A>(
-  status: StatusRuntime,
+  status: StatusRuntime & {
+    knownComponents?(events: readonly RulebookEvent[], observerId: string): PlayerView['components']
+  },
   availableActions: A,
   events: readonly RulebookEvent[],
   playerId: string,
@@ -48,6 +51,14 @@ export function projectStatus<A>(
         }
   // The bar shows what the author pinned; the stage lists the rest in its status drawer.
   const pinned = new Set(status.statuses.filter(s => s.bar).map(s => s.key))
+  // 只接受玩家已知的组件，显式选择展示字段，避免携带事件来源或其他观察者的信息。
+  const components = status.knownComponents?.(events, playerId)?.map(({ target, key, label, value, current }) => ({
+    target: { kind: target.kind, id: target.id },
+    key,
+    ...(label === undefined ? {} : { label }),
+    value,
+    ...(current === undefined ? {} : { current }),
+  }))
   return {
     // A running activity's policy filter applies to these operations as to any other interaction.
     availableActions: status.withOperations(
@@ -57,6 +68,7 @@ export function projectStatus<A>(
       playerId as never,
       false, // Keep the prefix-cached projection; state() applies the live readiness overlay.
     ) as unknown as A,
+    ...(components?.length ? { components } : {}),
     statusBar: status
       .known(events as never, playerId)
       .map(named)

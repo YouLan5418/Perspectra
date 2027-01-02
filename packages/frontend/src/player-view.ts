@@ -1,4 +1,12 @@
-import { canonicalizeWorldJson, type CharacterId, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import {
+  canonicalizeWorldJson,
+  type CharacterId,
+  type EntitySpec,
+  type WorldJsonObject,
+  type WorldJsonValue,
+} from '@perspectra/sdk/contracts'
+
+type ComponentTarget = { readonly kind: 'entity' | 'location'; readonly id: string }
 
 export interface PlayerAction {
   readonly actionType: 'move' | 'interact'
@@ -113,6 +121,9 @@ export interface PlayerView {
   /** The player's own known status values; `current:false` is a last confirmed value. Never the true values. */
   /** `self` marks the player's own statuses by holder ID; display names may collide. */
   statusBar?: {
+    /** 旧行以 holderId 是否为空区分世界和角色，组件行显式携带目标。 */
+    scope?: 'world' | 'character' | 'entity' | 'location'
+    target?: ComponentTarget
     key: string
     label: string
     holderId: string | null
@@ -137,6 +148,9 @@ export interface PlayerView {
   /** Items the player can see now: `held` by the player, lying `here`, or `with` someone present (since a
    * handover the player saw). `kind` is the item's current look as the author wrote it. */
   items?: {
+    parent?: NonNullable<EntitySpec['parent']>
+    access?: NonNullable<EntitySpec['access']>
+    reachable?: boolean
     id: string
     name: string
     kind: string
@@ -145,6 +159,14 @@ export interface PlayerView {
     where: 'held' | 'here' | 'with'
     holderId?: string
     holderName?: string
+  }[]
+  /** 仅包含 Host 已按玩家权限裁剪的对象和地点组件。 */
+  components?: readonly {
+    readonly target: ComponentTarget
+    readonly key: string
+    readonly label?: string
+    readonly value: WorldJsonValue
+    readonly current?: boolean
   }[]
   messages?: {
     id: string
@@ -215,6 +237,7 @@ export const PLAYER_VIEW_PATCH_FIELDS = [
   'statusBar',
   'statusTruth',
   'items',
+  'components',
   'pluginControls',
   'panels',
 ] as const

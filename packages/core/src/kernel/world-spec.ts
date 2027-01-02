@@ -1,6 +1,7 @@
 import {
   canonicalizeWorldJson,
   jsonArrayAt,
+  isJsonObject,
   jsonHashAt,
   jsonKeysAt,
   jsonObjectAt,
@@ -93,7 +94,30 @@ function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 
   if (jsonObjectAt(root.manifestationPolicy, 'manifestationPolicy').mode !== 'enabled') {
     throw new TypeError('action groups require manifestation enabled')
   }
-  parseStoredInteractionSelection(root)
+  const locations = jsonArrayAt(root.locations, 'StoredWorldManifest.locations')
+  const entities = jsonArrayAt(root.entities, 'StoredWorldManifest.entities')
+  let spatial = root.entityTemplates !== undefined
+  const entityIds = new Set(
+    entities.map(value => {
+      const row = jsonObjectAt(value, 'StoredWorldManifest.entity')
+      spatial ||= row.parent !== undefined || row.access !== undefined || row.templateId !== undefined
+      return jsonTextAt(row.entityId, 'StoredWorldManifest.entity.entityId')
+    }),
+  )
+  const characterIds = new Set(
+    jsonArrayAt(root.characters, 'StoredWorldManifest.characters').map(value =>
+      jsonTextAt(
+        jsonObjectAt(value, 'StoredWorldManifest.character').characterId,
+        'StoredWorldManifest.character.characterId',
+      ),
+    ),
+  )
+  // 复用交互目录原有的目标扫描，旧清单无需构建空间索引。
+  if (spatial || locations.some(row => isJsonObject(row) && row.exits !== undefined)) {
+    if (entityIds.size !== entities.length) throw new TypeError('StoredWorldManifest.entities contains duplicate ids')
+    validateSpatialFields(locations, entities, characterIds, root.entityTemplates)
+  }
+  parseStoredInteractionSelection(root, entityIds, characterIds)
   if (Object.hasOwn(root, 'playerInputPolicy')) parsePlayerInputPolicy(root.playerInputPolicy)
   const runtimePolicy = jsonObjectAt(root.runtimePolicy, 'StoredWorldManifest.runtimePolicy')
   jsonKeysAt(runtimePolicy, 'StoredWorldManifest.runtimePolicy', [
@@ -105,8 +129,6 @@ function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 
   }
   if (runtimePolicy.playerInitialAvailability !== 'ready')
     throw new TypeError('stored Manifest playerInitialAvailability is invalid')
-  jsonArrayAt(root.locations, 'StoredWorldManifest.locations')
-  jsonArrayAt(root.characters, 'StoredWorldManifest.characters')
   jsonArrayAt(root.playerBindings, 'StoredWorldManifest.playerBindings')
   {
     const contentPack = jsonObjectAt(root.contentPack, 'StoredWorldManifest.contentPack')
@@ -215,6 +237,90 @@ function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 
   return value as CompiledWorldManifestV10
 }
 
+function validateAccess(value: unknown, path: string) {
+  const access = jsonObjectAt(value, path)
+  jsonKeysAt(access, path, ['open', 'transparent'])
+  if (typeof access.open !== 'boolean' || typeof access.transparent !== 'boolean')
+    throw new TypeError(`${path} requires boolean open and transparent`)
+}
+
+function validateSpatialFields(
+  locations: readonly unknown[],
+  entities: readonly unknown[],
+  characterIds: ReadonlySet<string>,
+  templates: unknown,
+) {
+  const locationIds = locations.map((value, index) => {
+    const path = `StoredWorldManifest.locations[${index}]`
+    return jsonTextAt(jsonObjectAt(value, path).locationId, `${path}.locationId`)
+  })
+  jsonUniqueAt(locationIds, 'StoredWorldManifest.locations')
+  const places = new Set(locationIds)
+  for (const [index, value] of locations.entries()) {
+    const path = `StoredWorldManifest.locations[${index}]`
+    const { exits } = jsonObjectAt(value, path)
+    if (exits === undefined) continue
+    const ids = jsonArrayAt(exits, `${path}.exits`).map((exit, i) => jsonTextAt(exit, `${path}.exits[${i}]`))
+    jsonUniqueAt(ids, `${path}.exits`)
+    for (const id of ids)
+      if (id === locationIds[index] || !places.has(id)) throw new TypeError(`${path} invalid exit ${id}`)
+  }
+  const templateIds = new Set<string>()
+  if (templates !== undefined) {
+    const rows = jsonArrayAt(templates, 'StoredWorldManifest.entityTemplates')
+    if (rows.length > 128) throw new TypeError('StoredWorldManifest exceeds 128 templates')
+    for (const [index, value] of rows.entries()) {
+      const path = `StoredWorldManifest.entityTemplates[${index}]`
+      const row = jsonObjectAt(value, path)
+      jsonKeysAt(row, path, ['templateId', 'kind'], { optional: ['name', 'access'] })
+      const id = jsonTextAt(row.templateId, `${path}.templateId`)
+      if (templateIds.has(id)) throw new TypeError(`${path} duplicate template ${id}`)
+      templateIds.add(id)
+      jsonTextAt(row.kind, `${path}.kind`)
+      if (row.name !== undefined) jsonTextAt(row.name, `${path}.name`)
+      if (row.access !== undefined) validateAccess(row.access, `${path}.access`)
+    }
+  }
+  const containers = new Set<string>()
+  const parents = new Map<string, string>()
+  const children = new Map<string, number>()
+  for (const [index, value] of entities.entries()) {
+    const path = `StoredWorldManifest.entities[${index}]`
+    const row = jsonObjectAt(value, path)
+    const id = jsonTextAt(row.entityId, `${path}.entityId`)
+    if (!places.has(jsonTextAt(row.locationId, `${path}.locationId`))) throw new TypeError(`${path} unknown location`)
+    if (row.access !== undefined) {
+      validateAccess(row.access, `${path}.access`)
+      containers.add(id)
+    }
+    if (row.templateId !== undefined && !templateIds.has(jsonTextAt(row.templateId, `${path}.templateId`)))
+      throw new TypeError(`${path} unknown template`)
+    if (row.parent === undefined) continue
+    const parent = jsonObjectAt(row.parent, `${path}.parent`)
+    jsonKeysAt(parent, `${path}.parent`, ['kind', 'id'])
+    const target = jsonTextAt(parent.id, `${path}.parent.id`)
+    if (parent.kind === 'entity') {
+      parents.set(id, target)
+      const count = (children.get(target) ?? 0) + 1
+      if (count > 64) throw new TypeError(`${path} container exceeds 64 children`)
+      children.set(target, count)
+    } else if (parent.kind === 'location') {
+      if (target !== row.locationId) throw new TypeError(`${path} parent location must match locationId`)
+    } else if (parent.kind !== 'character' || !characterIds.has(target)) {
+      throw new TypeError(`${path} invalid parent`)
+    }
+  }
+  // 仅实体间的边计入嵌套层数，限制遍历长度也能安全拒绝任意长度的环。
+  for (const id of parents.keys()) {
+    let target = parents.get(id)
+    for (let depth = 1; target !== undefined; depth++) {
+      if (!containers.has(target)) throw new TypeError(`${id} unknown or non-container parent ${target}`)
+      if (id === target || depth > 4) throw new TypeError(`${id} cyclic parent or nesting depth exceeds 4`)
+      target = parents.get(target)
+    }
+  }
+}
+
 /** Definition and package identity is an id plus a positive integer version, never a label. */
 function referenceAt(value: unknown, path: string): InteractionRef {
   const row = jsonObjectAt(value, path)
@@ -253,7 +359,11 @@ const MAXIMUM_STORED_INTERACTION_BINDINGS = 4096
  * declare is refused, which is also what keeps a static Manifest from naming a relation instance it
  * could not have derived.
  */
-function parseStoredInteractionSelection(root: Record<string, unknown>): void {
+function parseStoredInteractionSelection(
+  root: Record<string, unknown>,
+  entityIds: ReadonlySet<string>,
+  characterIds: ReadonlySet<string>,
+): void {
   const path = 'StoredWorldManifest.interactionCatalog'
   const catalog = jsonObjectAt(root.interactionCatalog, path)
   jsonKeysAt(catalog, path, ['version', 'packages', 'definitions', 'bindings'])
@@ -287,19 +397,6 @@ function parseStoredInteractionSelection(root: Record<string, unknown>): void {
   )
   const enabled = new Set(definitions.map(entry => `${entry.ref.id}@${entry.ref.version}`))
   const enabledIds = new Set(definitions.map(entry => entry.ref.id))
-  const entityIds = new Set(
-    jsonArrayAt(root.entities, 'StoredWorldManifest.entities').map(value =>
-      jsonTextAt(jsonObjectAt(value, 'StoredWorldManifest.entity').entityId, 'StoredWorldManifest.entity.entityId'),
-    ),
-  )
-  const characterIds = new Set(
-    jsonArrayAt(root.characters, 'StoredWorldManifest.characters').map(value =>
-      jsonTextAt(
-        jsonObjectAt(value, 'StoredWorldManifest.character').characterId,
-        'StoredWorldManifest.character.characterId',
-      ),
-    ),
-  )
   const bindings = jsonArrayAt(catalog.bindings, `${path}.bindings`).map((entry, index): InteractionBindingV3 => {
     const at = `${path}.bindings[${index}]`
     const row = jsonObjectAt(entry, at)

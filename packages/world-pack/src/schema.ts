@@ -30,6 +30,9 @@ import {
   TENSION_POLE_TENDENCIES,
   TENSION_STATUSES,
   type BrandedId,
+  type CompiledWorldManifest,
+  type EntitySpec,
+  type LocationSpec,
   type InteractionBindingV3,
   type InteractionCatalogV3,
   type InteractionDefinitionImplementation,
@@ -80,7 +83,6 @@ import {
   type WorldPackCognitionSourceV2,
   type WorldPackCommitmentSourceV2,
   type WorldPackCoreProfiles,
-  type WorldPackEntitySource,
   type WorldPackDocumentsSourceV2,
   type WorldPackDocumentSourceV2,
   type WorldPackId,
@@ -88,7 +90,6 @@ import {
   type WorldPackInitialObservationSourceV2,
   type WorldPackGoalSourceV2,
   type WorldPackInnerTensionSourceV2,
-  type WorldPackLocationSource,
   type WorldPackLocationsSource,
   type WorldPackMarkdownContent,
   type WorldPackMemorySourceV2,
@@ -1092,18 +1093,26 @@ function playerInputPolicyAt(
   return { version }
 }
 
-export function parseWorldPackLocationsSource(input: unknown, file = 'locations.json'): WorldPackLocationsSource {
+export function parseWorldPackLocationsSource(
+  input: unknown,
+  file = 'locations.json',
+): WorldPackLocationsSource & { readonly locations: readonly LocationSpec[] } {
   const root = sourceDocument(input, file)
   exactKeys(root, ['schemaVersion', 'locations'], [], file, '')
   if (root.schemaVersion !== 'worldpack-locations/v1')
     failWorldPackContract('PACK_SOURCE_INVALID', file, '/schemaVersion', 'must be worldpack-locations/v1')
-  const locations = arrayAt(root.locations, file, '/locations').map((entry, index): WorldPackLocationSource => {
+  const locations = arrayAt(root.locations, file, '/locations').map((entry, index): LocationSpec => {
     const at = `/locations/${index}`
     const value = objectAt(entry, file, at)
-    exactKeys(value, ['locationId', 'name'], [], file, at)
+    exactKeys(value, ['locationId', 'name'], ['exits'], file, at)
+    const locationId = textAt(value.locationId, file, `${at}/locationId`)
+    const exits = value.exits === undefined ? undefined : optionalTextArrayAt(value.exits, file, `${at}/exits`)
+    if (exits?.includes(locationId))
+      failWorldPackContract('PACK_REFERENCE_INVALID', file, `${at}/exits`, 'exit cannot point to itself')
     return {
-      locationId: textAt(value.locationId, file, `${at}/locationId`),
+      locationId,
       name: textAt(value.name, file, `${at}/name`),
+      ...(exits === undefined ? {} : { exits }),
     }
   })
   if (locations.length > MAX_LOCATIONS)
@@ -1117,14 +1126,45 @@ export function parseWorldPackLocationsSource(input: unknown, file = 'locations.
   return { schemaVersion: 'worldpack-locations/v1', locations }
 }
 
-function parseEntityCore(value: unknown, file: string, at: string): WorldPackEntitySource {
-  const entity = objectAt(value, file, at)
-  exactKeys(entity, ['entityId', 'locationId', 'kind'], [], file, at)
+type EntityTemplates = NonNullable<CompiledWorldManifest['entityTemplates']>
+
+function accessAt(input: unknown, file: string, at: string) {
+  const row = objectAt(input, file, at)
+  exactKeys(row, ['open', 'transparent'], [], file, at)
+  if (typeof row.open !== 'boolean' || typeof row.transparent !== 'boolean')
+    failWorldPackContract('PACK_SOURCE_INVALID', file, at, 'open and transparent must be booleans')
+  return { open: row.open, transparent: row.transparent }
+}
+
+function parentAt(input: unknown, file: string, at: string) {
+  const row = objectAt(input, file, at)
+  exactKeys(row, ['kind', 'id'], [], file, at)
   return {
-    entityId: textAt(entity.entityId, file, `${at}/entityId`),
-    locationId: textAt(entity.locationId, file, `${at}/locationId`),
-    kind: textAt(entity.kind, file, `${at}/kind`),
+    kind: literalAt(row.kind, ['location', 'character', 'entity'], file, `${at}/kind`),
+    id: textAt(row.id, file, `${at}/id`),
   }
+}
+
+function templatesAt(input: unknown, file: string, path: string): EntityTemplates {
+  const rows = arrayAt(input, file, path)
+  if (rows.length > 128) failWorldPackContract('PACK_LIMIT_EXCEEDED', file, path, 'must contain at most 128 templates')
+  const templates = rows.map((entry, index) => {
+    const at = pointer(path, index)
+    const row = objectAt(entry, file, at)
+    exactKeys(row, ['templateId', 'kind'], ['name', 'access'], file, at)
+    return {
+      templateId: textAt(row.templateId, file, `${at}/templateId`),
+      kind: textAt(row.kind, file, `${at}/kind`),
+      ...(row.name === undefined ? {} : { name: textAt(row.name, file, `${at}/name`) }),
+      ...(row.access === undefined ? {} : { access: accessAt(row.access, file, `${at}/access`) }),
+    }
+  })
+  unique(
+    templates.map(row => row.templateId),
+    file,
+    path,
+  )
+  return templates
 }
 
 /** Author-declared bindings: identity and version only. A label never selects a definition. */
@@ -1160,9 +1200,15 @@ function parseInteractionBindings(
 }
 
 /** V2 entities may declare interaction bindings. V1 file bytes and their Hash are untouched. */
-export function parseWorldPackEntitiesSourceV2(input: unknown, file = 'entities.json'): WorldPackEntitiesSourceV2 {
+export function parseWorldPackEntitiesSourceV2(
+  input: unknown,
+  file = 'entities.json',
+): WorldPackEntitiesSourceV2 & {
+  readonly templates?: EntityTemplates
+  readonly entities: readonly (WorldPackEntitySourceV2 & EntitySpec)[]
+} {
   const root = sourceDocument(input, file)
-  exactKeys(root, ['schemaVersion', 'entities'], [], file, '')
+  exactKeys(root, ['schemaVersion', 'entities'], ['templates'], file, '')
   if (root.schemaVersion !== WORLD_PACK_ENTITIES_SCHEMA_VERSION_V2) {
     failWorldPackContract(
       'PACK_SOURCE_INVALID',
@@ -1171,21 +1217,38 @@ export function parseWorldPackEntitiesSourceV2(input: unknown, file = 'entities.
       `must equal ${WORLD_PACK_ENTITIES_SCHEMA_VERSION_V2}`,
     )
   }
-  const entities = arrayAt(root.entities, file, '/entities').map((entry, index): WorldPackEntitySourceV2 => {
-    const at = `/entities/${index}`
-    const raw = objectAt(entry, file, at)
-    exactKeys(raw, ['entityId', 'locationId', 'kind'], ['name', 'interactionBindings'], file, at)
-    const { interactionBindings, name, ...core } = raw
-    const base = parseEntityCore(core, file, at)
-    const labelled: WorldPackEntitySourceV2 =
-      name === undefined ? base : { ...base, name: textAt(name, file, `${at}/name`) }
-    return interactionBindings === undefined
-      ? labelled
-      : {
-          ...labelled,
-          interactionBindings: parseInteractionBindings(interactionBindings, file, `${at}/interactionBindings`),
-        }
-  })
+  const entities = arrayAt(root.entities, file, '/entities').map(
+    (entry, index): WorldPackEntitySourceV2 & EntitySpec => {
+      const at = `/entities/${index}`
+      const raw = objectAt(entry, file, at)
+      exactKeys(
+        raw,
+        ['entityId', 'kind'],
+        ['locationId', 'name', 'interactionBindings', 'templateId', 'parent', 'access'],
+        file,
+        at,
+      )
+      const parent = raw.parent === undefined ? undefined : parentAt(raw.parent, file, `${at}/parent`)
+      const locationId =
+        raw.locationId === undefined && parent?.kind === 'location'
+          ? parent.id
+          : textAt(raw.locationId, file, `${at}/locationId`)
+      return {
+        entityId: textAt(raw.entityId, file, `${at}/entityId`),
+        locationId,
+        kind: textAt(raw.kind, file, `${at}/kind`),
+        ...(raw.name === undefined ? {} : { name: textAt(raw.name, file, `${at}/name`) }),
+        ...(raw.interactionBindings === undefined
+          ? {}
+          : {
+              interactionBindings: parseInteractionBindings(raw.interactionBindings, file, `${at}/interactionBindings`),
+            }),
+        ...(raw.templateId === undefined ? {} : { templateId: textAt(raw.templateId, file, `${at}/templateId`) }),
+        ...(parent === undefined ? {} : { parent }),
+        ...(raw.access === undefined ? {} : { access: accessAt(raw.access, file, `${at}/access`) }),
+      }
+    },
+  )
   if (entities.length > MAX_ENTITIES)
     failWorldPackContract('PACK_LIMIT_EXCEEDED', file, '/entities', `must contain at most ${MAX_ENTITIES} entities`)
   unique(
@@ -1193,7 +1256,11 @@ export function parseWorldPackEntitiesSourceV2(input: unknown, file = 'entities.
     file,
     '/entities',
   )
-  return { schemaVersion: WORLD_PACK_ENTITIES_SCHEMA_VERSION_V2, entities }
+  return {
+    schemaVersion: WORLD_PACK_ENTITIES_SCHEMA_VERSION_V2,
+    entities,
+    ...(root.templates === undefined ? {} : { templates: templatesAt(root.templates, file, '/templates') }),
+  }
 }
 
 /** V3 characters may declare interaction bindings; every V2 field keeps its validation. */
@@ -1912,7 +1979,7 @@ export function parseCompiledWorldPackV5(input: unknown, file = 'worldpack.json'
       'presentation',
       'markdown',
     ],
-    [],
+    ['entityTemplates'],
     file,
     '/content',
   )
@@ -1926,6 +1993,9 @@ export function parseCompiledWorldPackV5(input: unknown, file = 'worldpack.json'
       { schemaVersion: WORLD_PACK_ENTITIES_SCHEMA_VERSION_V2, entities: content.entities },
       `${file}#/content/entities`,
     ).entities,
+    ...(content.entityTemplates === undefined
+      ? {}
+      : { entityTemplates: templatesAt(content.entityTemplates, file, '/content/entityTemplates') }),
     characters: parseWorldPackCharactersSourceV3(
       { schemaVersion: WORLD_PACK_CHARACTERS_SCHEMA_VERSION_V3, characters: content.characters },
       `${file}#/content/characters`,
