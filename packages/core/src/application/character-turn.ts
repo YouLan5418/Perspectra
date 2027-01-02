@@ -6,8 +6,7 @@ import {
   type TestBoundaries,
 } from './experiment-boundaries.ts'
 import { combineExecutionSignals } from '../runtime/instance-scope.ts'
-import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery } from './turn-proposal.ts'
-export type { TurnQuery } from './turn-proposal.ts'
+import { keys, turnProposal, refusals, queryStep, type Receipt, type TurnQuery as BaseQuery } from './turn-proposal.ts'
 import { assertObservationSources } from './deferred-work.ts'
 import { branchScope } from '../store/world-store.ts'
 import { reserveOrder } from './logical-order.ts'
@@ -41,6 +40,7 @@ import {
 } from '@perspectra/sdk/contracts'
 import {
   currentCharacterLifecycle,
+  worldFactIndex,
   type CompiledWorldManifest,
   type RulebookRegistry,
   type RulebookResolution,
@@ -56,6 +56,20 @@ import {
 } from '@perspectra/core/store'
 import { SceneDecisionService } from './scene-decision.ts'
 import { statusOnly, type ExecutionResult } from './execution-facts.ts'
+
+export type TurnQueryResult = Awaited<ReturnType<BaseQuery['read']>> & {
+  readonly physicalProof?: {
+    readonly kind: 'visible-container' | 'known-component'
+    readonly targetKind: 'entity' | 'location'
+    readonly targetId: string
+    readonly asOfWorldSeq: number
+  }
+}
+
+export interface TurnQuery extends BaseQuery {
+  readonly trust?: 'authorized-sources' | 'core-physical'
+  read(input: Parameters<BaseQuery['read']>[0]): Promise<TurnQueryResult>
+}
 
 /** A returned payload failed format validation, rather than a transport failure. */
 export class InvalidCharacterOutputError extends TypeError {}
@@ -202,6 +216,7 @@ interface Activation {
   lastDecision?: LastDecisionOutcome
   publicationFailure?: WorldJsonObject | undefined
   previousReceipts?: readonly WorldJsonObject[] | undefined
+  physicalReadSeq?: number
   checkContinuation?: (() => boolean) | undefined
   modelFailure?: CharacterTurnResult['failure']
 }
@@ -211,6 +226,7 @@ interface PreparedActivation {
   readonly attemptId: number
   readonly prefix: ReturnType<WorldStore['head']>
   readonly history: readonly StoredWorldEvent[]
+  readonly observerIds: readonly CharacterId[]
   readonly rules: ReturnType<RulebookRegistry['resolve']>
   readonly policies: ReturnType<typeof mindContext>
   readonly conversationChoices: readonly WorldJsonObject[]
@@ -220,7 +236,7 @@ interface PreparedActivation {
   readonly local: ReturnType<typeof sceneAccess>
   readonly isCurrent: () => boolean
   readonly checkPrepared: () => void
-  readonly stillAuthorized: () => boolean
+  readonly stillAuthorized: (physicalReadSeq?: number) => boolean
 }
 
 interface Submission {
@@ -752,6 +768,7 @@ export class CharacterTurn {
     const { store, address } = this.options
     if (state.checkContinuation && !state.checkContinuation()) {
       state.previousReceipts = undefined
+      delete state.physicalReadSeq
       state.checkContinuation = undefined
       state.history?.settle([], true)
       this.options.onReceipts?.(signal, [], true)
@@ -968,9 +985,10 @@ export class CharacterTurn {
     }
     const audience = JSON.stringify([scene.sceneId, scene.observerIds])
     const authorizedSources = view.observations.map(row => row.sourceSeq)
-    const stillAuthorized = () => {
+    const stillAuthorized = (physicalReadSeq?: number) => {
       if (!this.#current(prefix)) return false
       const seq = store.head(address).headSeq
+      if (physicalReadSeq !== undefined && seq !== physicalReadSeq) return false
       const events = store.readEventPrefix(address, seq)
       const revoked = store.revokedSources(address)
       const now = this.#scene.decideFromEvents(address, characterId, events, seq)
@@ -987,6 +1005,7 @@ export class CharacterTurn {
       attemptId,
       prefix,
       history,
+      observerIds: scene.observerIds,
       rules,
       policies,
       conversationChoices,
@@ -1154,7 +1173,7 @@ export class CharacterTurn {
           branchId: address.branchId,
           asOfWorldSeq: prefix.headSeq,
           runtimeEpoch: epoch,
-          args: object(op.args),
+          args: handler.trust === 'core-physical' ? structuredClone(object(op.args)) : object(op.args),
           signal: readSignal,
         })
         this.#assertLive(state)
@@ -1172,12 +1191,31 @@ export class CharacterTurn {
           }
           return false
         }
+        const proof = handler.trust === 'core-physical' ? answer.physicalProof : undefined
+        if (proof) {
+          const { kind, targetKind, targetId, asOfWorldSeq } = proof
+          const args = object(op.args)
+          const facts = worldFactIndex(history)
+          const visible =
+            targetKind === 'entity'
+              ? facts.isObjectVisibleTo(characterId, targetId, prepared.observerIds)
+              : targetKind === 'location' && facts.location(characterId) === targetId
+          if (!visible || asOfWorldSeq !== prefix.headSeq || typeof targetId !== 'string' || !targetId)
+            throw new Error('invalid physical query proof')
+          if (kind === 'visible-container') {
+            const access = facts.object(targetId)?.access
+            if (targetKind !== 'entity' || args.entityId !== targetId || !(access?.open || access?.transparent))
+              throw new Error('invalid container proof')
+          } else if (kind !== 'known-component' || args.targetKind !== targetKind || args.targetId !== targetId)
+            throw new Error('invalid component proof')
+        }
         if (!answer.sourceRefs.length) {
-          if (!isEmptyHit(answer.value)) throw new Error('query requires authorized sources')
+          if (!proof && !isEmptyHit(answer.value)) throw new Error('query requires authorized sources')
         } else {
           assertObservationSources(history, store.revokedSources(address), characterId, answer.sourceRefs)
         }
         canonicalizeWorldJson(answer.value)
+        if (proof) state.physicalReadSeq = prefix.headSeq
         return structuredClone(answer.value)
       }
     })
@@ -1195,7 +1233,7 @@ export class CharacterTurn {
         throw error
       }
       this.#assertLive(state)
-      if (!stillAuthorized()) throw new ActivationStopped('stale')
+      if (!stillAuthorized(state.physicalReadSeq)) throw new ActivationStopped('stale')
       answers.forEach(record)
     }
 
@@ -1541,13 +1579,16 @@ export class CharacterTurn {
     const { batchEnabled, stillAuthorized } = prepared
     const { mindOpsCommitted, controlledAttempts } = state
     const tracked = batch || batchEnabled
-    const reset = submission.reset || (tracked && !stillAuthorized())
+    // 工具历史可能跨过多次只读续步。前缀推进后整段失效，下一次准备重新计算候选。
+    const checkContinuation = () => stillAuthorized(state.physicalReadSeq)
+    const reset = submission.reset || (tracked && !checkContinuation())
+    if (reset) delete state.physicalReadSeq
     state.previousReceipts = tracked
       ? reset
         ? receipts.map(({ status }) => ({ status }))
         : structuredClone(receipts)
       : undefined
-    state.checkContinuation = tracked && !reset ? stillAuthorized : undefined
+    state.checkContinuation = tracked && !reset ? checkContinuation : undefined
     const status = proposal.abstain
       ? 'abstained'
       : summary.status === 'rejected' || !receipts.some(row => row.status === 'accepted')

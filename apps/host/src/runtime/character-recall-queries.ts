@@ -1,4 +1,6 @@
 import { observationSource, type TurnQuery } from '@perspectra/core'
+import type { CompiledWorldManifest } from '@perspectra/core/kernel'
+import { createCharacterWorldQueries, type WorldQueryOptions } from './character-world-queries.ts'
 import { CharacterViewBuilder, type WorldStore } from '@perspectra/core/store'
 import {
   isJsonObject,
@@ -8,6 +10,8 @@ import {
   type WorldJsonObject,
   type WorldJsonValue,
 } from '@perspectra/sdk/contracts'
+
+export { createCharacterWorldQueries }
 
 export const recallDeclarations = Object.freeze({
   recall_observations: '回溯自己过去亲历或听到的历史观察记录（仅限本人授权记忆，按时间倒序）。',
@@ -74,7 +78,14 @@ function extractText(value: WorldJsonValue): string {
  * 仅限角色自身未撤权历史观察与私信的只读并发查询工具。
  * 绝不跨角色读取，也绝不读取未锚定到角色本人 observation.upsert 的外部事实。
  */
-export function createCharacterRecallQueries(store: WorldStore, address: WorldAddress): ReadonlyMap<string, TurnQuery> {
+export function createCharacterRecallQueries(
+  store: WorldStore,
+  address: WorldAddress,
+  world?: WorldQueryOptions & {
+    readonly manifest: Pick<CompiledWorldManifest, 'entities' | 'entityTemplates'>
+    readonly gameplay?: readonly { readonly components?: readonly unknown[] }[]
+  },
+): ReadonlyMap<string, TurnQuery> {
   const viewBuilder = new CharacterViewBuilder(store)
 
   const recallObservations: TurnQuery = {
@@ -203,5 +214,17 @@ export function createCharacterRecallQueries(store: WorldStore, address: WorldAd
     recall_observations: recallObservations,
     recall_messages: recallMessages,
   } satisfies Record<keyof typeof recallDeclarations, TurnQuery>
-  return new Map(Object.entries(queries))
+  const result = new Map(Object.entries(queries))
+  // 仅由装配时的静态声明决定工具集合，不随实例增减或角色视野变化。
+  if (world) {
+    const { entities, entityTemplates } = world.manifest
+    const containers = entities.some(row => row.access) || entityTemplates?.some(row => row.access)
+    const components = world.gameplay?.some(row => row.components?.length) || world.readKnownComponents
+    if (containers || components) {
+      const inspect = createCharacterWorldQueries(store, address, world)
+      if (containers) result.set('inspect_container', inspect.get('inspect_container')!)
+      if (components) result.set('inspect_target', inspect.get('inspect_target')!)
+    }
+  }
+  return result
 }

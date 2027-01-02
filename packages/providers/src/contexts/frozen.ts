@@ -71,6 +71,31 @@ function weight(value: unknown) {
   return n
 }
 
+// 只在已授权投影内排序。优先保留直接持有物和可展开的容器，再放其他现场物品与上次所见。
+function itemSummary(context: WorldJsonObject, actor: string, limit: number) {
+  const items = objectValue(context.items)
+  if (!items) return
+  const current = Array.isArray(items.current) ? items.current : []
+  const past = Array.isArray(items.lastObserved) ? items.lastObserved : []
+  if (current.length + past.length <= limit) return
+  const held = current.filter(row => objectValue(row)?.holderId === actor)
+  const others = current.filter(row => objectValue(row)?.holderId !== actor)
+  const visible = [
+    ...held,
+    ...others.filter(row => objectValue(row)?.access),
+    ...others.filter(row => !objectValue(row)?.access),
+  ].slice(0, limit)
+  const inspect =
+    Array.isArray(context.turnQueries) &&
+    context.turnQueries.some(row => objectValue(row)?.name === 'inspect_container')
+  return {
+    ...items,
+    current: visible,
+    lastObserved: past.slice(0, limit - visible.length),
+    summary: `物品清单已截断，当前直接持有 ${held.length} 件。${inspect ? '可用 inspect_container 查看打开或透明容器内的物品。' : ''}`,
+  }
+}
+
 type Frame = {
   messages: readonly ChatMessage[]
   rendered: RenderedRequest
@@ -154,10 +179,16 @@ export class FrozenContext {
     }
     // All budget candidates share this grant. Compare once, without retaining the old view.
     const scene = digest(Object.fromEntries(sceneFields.map(name => [name, live[name]])))
-    const make = (epoch: Epoch, reason: Frame['rotation'], beforeReference = epoch.history.size): Frame => {
+    const make = (
+      epoch: Epoch,
+      reason: Frame['rotation'],
+      beforeReference = epoch.history.size,
+      items?: WorldJsonObject,
+    ): Frame => {
       const entries = [...epoch.history]
       const context: WorldJsonObject = {
         ...live,
+        ...(items && { items }),
         history: entries.map(([, row]) => row),
         ...(epoch.excerpts.length ? { criticalHistory: epoch.excerpts.map(e => e.text) } : {}),
       }
@@ -167,13 +198,14 @@ export class FrozenContext {
       })
       // Keep the current view before new observations only while every field still matches.
       // After a change put history first for the rest of this window. Never reuse the old view.
-      const unchanged = reason !== 'append' || scene === last?.layout?.scene
+      const signature = items ? digest([scene, items]) : scene
+      const unchanged = reason !== 'append' || signature === last?.layout?.scene
       const block = renderRequest({ ...input, context }, notes, false, beforeReference, unchanged)
       const boundaries = block.rendered.boundaries!
       const reference = block.content.slice(boundaries[2], boundaries[3])
       const delta = block.rendered.sections.find(section => section.name === 'historyDelta')
       const layout = {
-        ...(unchanged && { scene }),
+        ...(unchanged && { scene: signature }),
         reference: digest(reference),
         beforeReference,
         longerHistory: !!delta && delta.end - delta.start > reference.length,
@@ -245,9 +277,20 @@ export class FrozenContext {
       const size = (f: Frame) => Math.ceil((overhead + f.weight) / 3)
       let frame = normal
       let appended = !!replay && Math.ceil(total / 3) <= limit
-      if (!appended && Math.ceil(logical / 3) > limit) frame = compact
-      // Only optional history may be trimmed, never the live grant or tool definitions.
-      if (!appended && frame === compact) {
+      // 切换到新窗口也会丢失已冻结的经历，先在原窗口缩减物品，再考虑换窗和裁剪历史。
+      if (!appended && Math.ceil(logical / 3) > limit) {
+        let items: WorldJsonObject | undefined
+        for (const count of [32, 4]) {
+          if (size(frame) <= softLimitTokens) break
+          const summary = itemSummary(live, actor, count)
+          if (!summary) continue
+          const candidate = make(normal.epoch, normal.rotation, normal.epoch.layout?.beforeReference, summary)
+          if (candidate.weight < frame.weight) {
+            frame = candidate
+            items = summary
+          }
+        }
+        if (size(frame) > limit) frame = items ? make(fresh, compact.rotation, undefined, items) : compact
         let excess = size(frame) - softLimitTokens
         while (excess > 0 && (frame.epoch.history.size || frame.epoch.excerpts.length)) {
           const epoch = frame.epoch
@@ -261,6 +304,8 @@ export class FrozenContext {
               excerpts: skip ? epoch.excerpts : epoch.excerpts.slice(1),
             },
             compact.rotation,
+            undefined,
+            items,
           )
           excess = size(frame) - softLimitTokens
         }
