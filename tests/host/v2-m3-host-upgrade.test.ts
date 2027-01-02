@@ -70,6 +70,11 @@ function legacy(extra = false) {
     initialize:ids=>({public:{${extra ? "season:'春'" : ''}},characters:Object.fromEntries(ids.map(id=>[id,{visits:0}]))}),
   }`
 }
+function upgradeComposition() {
+  return assembleRoleplay({
+    llm: { id: 'upgrade-test', version: '1.0.0', open: async () => ({ send: async () => ({ decision: 'abstain' }) }) },
+  })
+}
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'host-upgrade-'))
   const packPath = join(root, 'pack'),
@@ -101,9 +106,7 @@ function fixture() {
   write('scenes.json', { ...json('scenes.json'), scenes: json('scenes.json').scenes.slice(0, 1) })
   write(gameplay, script())
   write(status, legacy())
-  const composition = assembleRoleplay({
-    llm: { id: 'upgrade-test', version: '1.0.0', open: async () => ({ send: async () => ({ decision: 'abstain' }) }) },
-  })
+  const composition = upgradeComposition()
   const options = { packPath, dataDirectory, composition }
   const open = async (overrides: Partial<WorldHostOptions> = {}) => {
     const runtime = await WorldHostRuntime.create({
@@ -150,7 +153,7 @@ function fixture() {
 }
 async function checkDoor(runtime: WorldHostRuntime) {
   const action = projectPlayerView(await runtime.state()).actions.find(row => row.label === '检查柜门')!
-  await new FrontendActions(runtime).perform(
+  const view = await new FrontendActions(runtime).perform(
     frontendActionRequest({
       requestId: randomUUID(),
       actionId: randomUUID(),
@@ -158,6 +161,7 @@ async function checkDoor(runtime: WorldHostRuntime) {
       payload: { optionId: action.id },
     }),
   )
+  expect(view.status).toBe('ready')
 }
 
 it('keeps the permanent address and conversation through a cosmetic upgrade and saves the active node', async () => {
@@ -393,11 +397,7 @@ it('loads layer-owned gameplay scripts and rejects ambiguous duplicate asset fil
   const basePath = join(root, 'base')
   const modPath = join(root, 'mod')
   const dataDirectory = join(root, 'save')
-  const runtimes: WorldHostRuntime[] = []
-  onTestFinished(async () => {
-    for (const runtime of runtimes) await runtime.close()
-    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
-  })
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   writeFixture(basePath, 'porch-note')
   const baseSource = JSON.parse(readFileSync(join(basePath, source), 'utf8'))
   writeFileSync(join(basePath, source), JSON.stringify({ ...baseSource, plugins: {}, assetFiles: [] }))
@@ -418,38 +418,41 @@ it('loads layer-owned gameplay scripts and rejects ambiguous duplicate asset fil
   writeFileSync(join(modPath, 'entities.json'), JSON.stringify(entities([box], [template])))
   writeFileSync(join(modPath, gameplay), script())
 
-  const runtime = await WorldHostRuntime.create({
+  const options = {
     packPath: basePath,
     layerPaths: [modPath],
     dataDirectory,
     worldId,
     models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
-    composition: assembleRoleplay(),
+    composition: upgradeComposition(),
     tailBackup: false,
-  })
-  runtimes.push(runtime)
-  await checkDoor(runtime)
-  const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
-  try {
-    expect(committedStatusTruth(store.readEvents(runtime.address))).toMatchObject({ public: { 'door-checked': true } })
-  } finally {
-    store.close()
   }
-  await runtime.close()
-  runtimes.length = 0
+  // 冷启动后仍能加载同一操作，恢复既有事实，未揭示的封条不能进入玩家视图。
+  for (const phase of ['create', 'reopen']) {
+    const runtime = await WorldHostRuntime.create(options)
+    try {
+      if (phase === 'create') await checkDoor(runtime)
+      const view = projectPlayerView(await runtime.state())
+      expect(view.actions.some(action => action.label === '检查柜门')).toBe(true)
+      expect(view.components).toBeUndefined()
+      const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
+      try {
+        const events = store.readEvents(runtime.address)
+        expect(committedStatusTruth(events)).toMatchObject({ public: { 'door-checked': true } })
+        const updates = events.filter(event => event.eventType === 'component.updated')
+        expect(updates.map(event => event.data)).toMatchObject([
+          { changes: [{ key: 'seal', target: { kind: 'entity', id: 'cabinet' }, value: 'intact' }] },
+        ])
+      } finally {
+        store.close()
+      }
+    } finally {
+      await runtime.close()
+    }
+  }
 
-  // 基础包若偷偷放置同名未声明脚本，必须 fail-closed 拒绝，绝不静默遮蔽扩展层脚本
+  // 基础包中未声明的同名脚本不能遮蔽扩展层脚本。
   mkdirSync(join(basePath, 'scripts'), { recursive: true })
   writeFileSync(join(basePath, gameplay), script(true))
-  await expect(
-    WorldHostRuntime.create({
-      packPath: basePath,
-      layerPaths: [modPath],
-      dataDirectory,
-      worldId,
-      models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
-      composition: assembleRoleplay(),
-      tailBackup: false,
-    }),
-  ).rejects.toThrow('同时出现在多个层目录')
+  await expect(WorldHostRuntime.create(options)).rejects.toThrow('同时出现在多个层目录')
 })

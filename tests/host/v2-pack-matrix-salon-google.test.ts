@@ -255,6 +255,7 @@ function salon(root: string) {
       operations: [
         {
           id: 'salon:check',
+          availability: { scope: 'world', access: 'assigned' },
           argumentSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
           resultSchema: {
             type: 'object',
@@ -402,7 +403,12 @@ it('迷雾沙龙牌局：组合 67 件藏品，在 Google 原生工具回合中�
   onTestFinished(() => runtime.close())
   const seal = projectPlayerView(await runtime.state()).actions.find(a => a.label === '核对火漆')
   expect(seal).toBeDefined()
+  for (const guest of guests) {
+    const offers = runtime.characterAffordances(guest).flatMap(action => action.interactions ?? [])
+    expect(offers.some(offer => (offer.definitionRef as WorldJsonObject).id === 'salon:check')).toBe(false)
+  }
   let state = await runtime.perform(seal!.action)
+  expect(state.error).toBe(false)
   // 首位客人的只读双调用应产生两份回执，且签名不进入下一位客人的请求。
   expect(decisions[1]?.actor).toBe(decisions[0]?.actor)
   const receipt = decisions[1]!.wire
@@ -515,6 +521,7 @@ it('迷雾沙龙牌局：组合 67 件藏品，在 Google 原生工具回合中�
     db.verifyBranchIntegrity(runtime.address)
     const events = await WorldStore.withEventReadCache(async () => db.readEventPrefix(runtime.address))
     const facts = worldFactIndex(events)
+    expect(events.filter(e => e.eventType === 'component.updated')).toHaveLength(1)
     expect(facts.liveObjectCount()).toBe(67)
     expect(facts.object('entity:amber')?.parent).toEqual({ kind: 'entity', id: 'entity:case' })
     expect(worldFactIndex(events)).toBe(facts)
