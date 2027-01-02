@@ -1786,7 +1786,12 @@ export class GameplayRuntime {
         if (!this.#characterIds.has(id) || (id !== actorId && !rights?.characters?.includes(id)))
           throw new TypeError('GAMEPLAY_PARENT_CHARACTER_INVALID')
       } else if (kind === 'entity') {
-        if (!facts.object(id)?.access?.open || !canMove(id)) throw new TypeError('GAMEPLAY_CONTAINER_NOT_REACHABLE')
+        const container = facts.object(id)
+        const canUseContainer =
+          canMove(id) ||
+          rights?.containers?.includes(id) ||
+          (container?.templateId !== undefined && rights?.containers?.includes(container.templateId))
+        if (!container?.access?.open || !canUseContainer) throw new TypeError('GAMEPLAY_CONTAINER_NOT_REACHABLE')
         if (facts.childrenOf({ kind: 'entity', id }).length >= MAX_CONTAINER_DIRECT_CHILDREN)
           throw new RangeError('GAMEPLAY_CONTAINER_FULL')
         // 移动子树时，最深的后代也必须在深度限制内。

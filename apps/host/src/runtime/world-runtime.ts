@@ -58,7 +58,13 @@ import { HostRound, observeExperiment, type HostRoundKind } from './host-round.t
 import { tailEnvironmentIdentity } from './tail-environment-identity.ts'
 import { recoverAcceptedPlayerWork, restoreStoryMemory } from './world-recovery.ts'
 import { assertSettled, snapshotTail, TailSnapshotCache } from '../tail-storage.ts'
-import { unpairedExternalHistory } from '../external-history.ts'
+import { hasUnsettledExternalActions, unpairedExternalHistory } from '../external-history.ts'
+import {
+  clearPendingRestoreCheckpoints,
+  readExternalCheckpoints,
+  RESTORE_CHECKPOINTS_FILE,
+  type ExternalCheckpointRecord,
+} from '../external-checkpoints.ts'
 import {
   CharacterTurn,
   ExecutionModelAccount,
@@ -117,7 +123,7 @@ import {
   quickActivityKeys,
   routeGameplayInput,
 } from './player-input.ts'
-import { projectStatus, withMessageActions } from './gameplay-projection.ts'
+import { projectLogicalTime, projectStatus, withMessageActions } from './gameplay-projection.ts'
 import { createActivityRound } from './activity-round.ts'
 import { createAutonomyRound, autonomyWakeupSource } from './autonomy-round.ts'
 import {
@@ -670,7 +676,11 @@ export class WorldHostCore implements HostRuntime {
     this.#options.playerFeed?.publish(this.#transcript)
   }
   supportsHistoryRestore(): boolean {
-    return !this.#capabilities?.externalEffects && !this.#unpairedHistory
+    if (this.#capabilities?.externalEffects) {
+      if (!this.#capabilities.allExternalCheckpointCapable) return false
+      return !hasUnsettledExternalActions(this.#dataDirectory)
+    }
+    return !this.#unpairedHistory
   }
   /** Native capabilities can request a declared role's normal turn; no raw Context or model key crosses this API. */
   async requestCharacter(characterId: string, signal?: AbortSignal): Promise<WorldJsonObject> {
@@ -913,6 +923,7 @@ export class WorldHostCore implements HostRuntime {
   #statusBar: HostState['statusBar']
   #statusTruth: HostState['statusTruth']
   #components: HostState['components']
+  #logicalTime: number | undefined
   #scene: ReturnType<PlayerReadout['scene']> | undefined
   #debug: Record<string, unknown> = {}
   #busy = false
@@ -1396,6 +1407,7 @@ export class WorldHostCore implements HostRuntime {
         )
         if (modules) {
           modules.readQuarantinedCapabilities = () => service.quarantinedCapabilities()
+          modules.readQuarantinedResources = () => service.quarantinedResources()
           service.receiptHooks = {
             policy: entry => modules.receiptPolicy(entry),
             effects: (snapshot, path, entry, receipt, policy) =>
@@ -1417,6 +1429,13 @@ export class WorldHostCore implements HostRuntime {
 
   async #restoreWorld(recovered: boolean, firstOpen: boolean) {
     const options = this.#options
+    const pendingRestore = readExternalCheckpoints(this.#dataDirectory, RESTORE_CHECKPOINTS_FILE)
+    if (pendingRestore) {
+      if (!this.#capabilities?.allExternalCheckpointCapable)
+        throw new TypeError('外部设备未就绪或不支持协同检查点恢复，已阻止打开历史状态。')
+      await this.#capabilities.restoreCheckpoints(pendingRestore.records, AbortSignal.timeout(15_000))
+      clearPendingRestoreCheckpoints(this.#dataDirectory)
+    }
     if (recovered) await recoverAcceptedPlayerWork(options, this.#application, this.#address, this.#refreshStore)
     await this.#refresh()
     await restoreStoryMemory(options.dataDirectory, this.#application, this.#address, {
@@ -1574,6 +1593,7 @@ export class WorldHostCore implements HostRuntime {
       messages: this.#messages,
       items: this.#items,
       ...(this.#components?.length ? { components: structuredClone(this.#components) } : {}),
+      ...(this.#logicalTime !== undefined && this.#logicalTime > 0 ? { logicalTime: this.#logicalTime } : {}),
       ...(this.#waitable ? { canWait: true } : {}),
       ...(this.#gameplay.pacing ? { pacing: { enabled: this.#pacingEnabled } } : {}),
       playerSettings: {
@@ -2387,6 +2407,29 @@ export class WorldHostCore implements HostRuntime {
   #canWait(): boolean {
     return this.#gameplay.status !== undefined && this.#gameplay.activity?.current()?.game.active !== true
   }
+  async logicalTime(): Promise<number> {
+    return this.#application.logicalTime(this.#address)
+  }
+  async advanceLogicalTime(targetTime: number): Promise<HostState> {
+    if (this.#busy || this.#escaping || this.#closing || this.#paused || this.#savingNode || this.#roundHolds > 0)
+      throw new HostBusyError('当前实例不能推进逻辑时间。')
+    const round = this.#beginWork('maintenance')
+    try {
+      await this.#application.yieldWriter(this.#address)
+      const native = this.#gameplay.native
+      await this.#application.advanceLogicalTime(
+        this.#address,
+        targetTime,
+        native
+          ? { resolveElapsed: (snapshot, fromTime, toTime) => native.settleElapsedTime(snapshot, fromTime, toTime) }
+          : undefined,
+      )
+      await this.#refresh()
+      return await this.state()
+    } finally {
+      await this.#endWork(round)
+    }
+  }
   async saveNode(title: string) {
     if (!this.supportsHistoryRestore()) throw new TypeError('当前宿主能力尚不支持外部状态配对保存。')
     if (this.#busy || this.#escaping || this.#closing || this.#paused)
@@ -2398,8 +2441,14 @@ export class WorldHostCore implements HostRuntime {
       await this.#memory?.waitForBackground?.()
       await this.#application.deliver(this.#address, 'story-node:deliver')
       await this.#application.yieldWriter(this.#address)
+      let externalCheckpoints: readonly ExternalCheckpointRecord[] | undefined
+      if (this.#capabilities?.externalEffects) {
+        if (hasUnsettledExternalActions(this.#dataDirectory))
+          throw new TypeError('存在尚未结清的外部行动，不能保存故事节点。')
+        externalCheckpoints = await this.#capabilities.captureCheckpoints(randomUUID(), AbortSignal.timeout(15_000))
+      }
       const aliases = this.#memory?.snapshotAliases?.(this.#characterIds) ?? {}
-      return await saveStoryNode(
+      const saved = await saveStoryNode(
         this.#dataDirectory,
         this.#address,
         this.#activationPackHash,
@@ -2410,7 +2459,10 @@ export class WorldHostCore implements HostRuntime {
         this.#memory?.snapshotArchives?.(this.#characterIds) ?? {},
         this.#memoryId,
         this.#pluginSet(),
+        externalCheckpoints,
       )
+      if (this.#unpairedHistory) this.#unpairedHistory = unpairedExternalHistory(this.#dataDirectory)
+      return saved
     } finally {
       try {
         await this.#endWork(round)
@@ -3184,6 +3236,7 @@ export class WorldHostCore implements HostRuntime {
         !this.#generated?.gameplay.some(
           definition =>
             definition.onCycleEnd ||
+            definition.onTimeElapsed ||
             definition.physicalEffects ||
             definition.components?.length ||
             definition.states?.some(state => state.owner === 'public'),
@@ -3917,6 +3970,7 @@ export class WorldHostCore implements HostRuntime {
     if (this.#round !== round) return
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
     this.#components = this.#projectPlayerComponents(events)
+    this.#logicalTime = projectLogicalTime(events)
     if (this.#gameplay.activity)
       this.#projectActivity(
         activityWorldFromEvents(this.#refreshScenes, this.#address, head.headSeq, events, this.#entities),
@@ -3987,6 +4041,7 @@ export class WorldHostCore implements HostRuntime {
     }
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
     this.#components = this.#projectPlayerComponents(events)
+    this.#logicalTime = projectLogicalTime(events)
     this.#scene = this.#readout.scene(view, scene.observerIds, events, this.#names, this.#locationNames)
     if (
       this.#gameplay.communication &&

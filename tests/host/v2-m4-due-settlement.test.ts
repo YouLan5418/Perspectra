@@ -471,3 +471,42 @@ it('拒绝非函数钩子和无效时间，无钩子或零增量不读事件，�
   expect(playerViewPatch(first, view())).toEqual({ logicalTime: 7 })
   expect(playerViewPatch(view(), initial)).toEqual({ logicalTime: null })
 })
+
+it('系统到期结算可执行无角色 entity.reparented（仅限本批新建或声明写权实体）', async () => {
+  const f = await fixture()
+  f.runtime.register(
+    {
+      ...rule('packer'),
+      physicalEffects: { ...rights, containers: [chest], entities: [backpackItem] },
+      onTimeElapsed: ({ fromTime, toTime }) => {
+        const actionId = deterministicId('elapsed', {
+          headHash: f.snapshot().head.eventHash,
+          fromTime,
+          toTime,
+          moduleId: 'packer',
+        })
+        const fruitId = deterministicEntityId({ actionId, ordinal: 0, sourceModuleId: 'packer' })
+        return [
+          { kind: 'object', op: 'set-access', entityId: chest, open: true },
+          create,
+          { kind: 'object', op: 'reparent', entityId: fruitId, toParent: { kind: 'entity', id: chest } },
+          { kind: 'object', op: 'reparent', entityId: backpackItem, toParent: shed },
+        ]
+      },
+    },
+    {},
+  )
+  await f.runtime.initialize()
+  await f.advance(4)
+  const index = worldFactIndex(f.events())
+  const fruit = index.objectByExternalRef('farm', externalRef.externalId)
+  expect(fruit).toBeDefined()
+  expect(fruit?.parent).toEqual({ kind: 'entity', id: chest })
+  expect(index.object(backpackItem)?.parent).toEqual(shed)
+  const reparents = f.events().filter(event => event.eventType === 'entity.reparented')
+  expect(reparents).toHaveLength(2)
+  for (const row of reparents) {
+    expect(row.data).not.toHaveProperty('characterId')
+    expect(row.data).toMatchObject({ sourceModuleId: 'packer' })
+  }
+})

@@ -16,6 +16,7 @@ const hookTitles = {
   playerView: '玩家视图',
   afterAction: '行动后处理',
   onCycleEnd: '周期结束处理',
+  onTimeElapsed: '到期领域结算',
 } satisfies Partial<Record<keyof ContentGameplay, string>>
 
 /** Only declaration identities leave a gameplay definition. No offers, decisions or projections are evaluated. */

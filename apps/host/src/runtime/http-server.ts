@@ -88,6 +88,8 @@ export interface HostState {
   }[]
   /** 仅包含 Host 已按玩家权限裁剪的对象与地点组件。 */
   readonly components?: import('@perspectra/frontend').PlayerView['components']
+  /** 仅当世界逻辑时钟已推进为正数时存在，供前端展示与差分。 */
+  readonly logicalTime?: number
   /** The player may let a round pass now (`host:wait`). */
   readonly canWait?: boolean
   readonly world: {
@@ -236,6 +238,8 @@ export interface HostRuntime {
   creatorRecords?(query?: CreatorRecordsQuery): CreatorRecordsSnapshot
   creatorHistory?(query?: CreatorHistoryQuery): CreatorHistorySnapshot
   state(): Promise<HostState>
+  logicalTime?(): Promise<number>
+  advanceLogicalTime?(targetTime: number): Promise<HostState>
   processStimulus?(afterSeq?: number): Promise<HostState>
   submit(text: string, idempotencyKey?: string, onCommitted?: PlayerInputProgress): Promise<HostState>
   perform?(

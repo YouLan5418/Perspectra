@@ -438,6 +438,7 @@ export function projectPlayerView(state: HostState): PlayerView {
           })),
         }
       : {}),
+    ...(state.logicalTime !== undefined && state.logicalTime > 0 ? { logicalTime: state.logicalTime } : {}),
     items: (state.items ?? []).map(item => ({ ...item })),
     ...(state.components?.length
       ? {

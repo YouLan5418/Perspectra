@@ -231,6 +231,8 @@ it('按资源交集拦截，能力通配与旧查询仍隔离所有外写，预�
   await queue()
   expect(reserve.mock.calls[0]?.[1].conflictResources).toEqual(['locomotion'])
   const all = new Set(['greetings-queue', 'greetings-confirm', 'greetings-wildcard'])
+  const liveResources = modules.readQuarantinedResources
+  delete modules.readQuarantinedResources
   modules.readQuarantinedCapabilities = () => new Set([capability])
   expect(modules.blockedWrites(player).operations).toEqual(all)
   const blocked = new Set(['locomotion'])
@@ -242,6 +244,7 @@ it('按资源交集拦截，能力通配与旧查询仍隔离所有外写，预�
   expect(modules.blockedWrites(friend).operations.size).toBe(0)
   blocked.add('*')
   expect(modules.blockedWrites(player).operations).toEqual(all)
+  if (liveResources) modules.readQuarantinedResources = liveResources
 })
 
 it('跨回执与墓碑去重，组件解析同批对象，离场、到场和本人各自只看到可见路段', async () => {

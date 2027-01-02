@@ -1,6 +1,6 @@
 # Perspectra V2 世界与运行时架构规格
 
-**状态：实施中（M1–M3 已合入，待 M4）。** 2027-01-02 基于 `refactor/static-activity-tools`（`5a2c4adb`）基线分叉至 `feat/v2-world-architecture`，并结合 Minecraft / 星露谷两项隔离接入实验与多轮架构评审收敛定稿。现行代码行为仍以[当前架构文档](architecture/README.md)和[功能源码导航](../../FEATURE_MAP.md)为准；M1–M3 均保持 P0 公开契约不变。
+**状态：M1–M4 已全部合入 `feat/v2-world-architecture`。** 2027-01-02 基于 `refactor/static-activity-tools`（`5a2c4adb`）基线分叉至 `feat/v2-world-architecture`，并结合 Minecraft / 星露谷两项隔离接入实验与多轮架构评审收敛定稿。现行代码行为仍以[当前架构文档](architecture/README.md)和[功能源码导航](../../FEATURE_MAP.md)为准；M1–M4 全程保持 P0 公开导出契约不变。
 
 与 `refactor/static-activity-tools` 静态工具与 `CharacterLoop` 改造的配合关系：前置基线已完成静态工具声明（`ToolCatalog` + `ChoiceSequence`）、`FrozenContext` S0–S4 分段与 `unchangedScene` 前缀复用及单调 `CharacterTurn`；本规格收敛**权威世界模型、行动结算管线、感知投影、可演进存档与外部游戏接入**，二者在 `TurnProposal`、`CharacterTurn`、只读 `readStep` 与 `FrozenContext` 缓存边界上直接衔接，不互相重叠。
 

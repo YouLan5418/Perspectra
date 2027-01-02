@@ -817,6 +817,9 @@ export class WorldEventRuntime {
   quarantinedCapabilities(): ReadonlySet<string> {
     return new Set(this.store.quarantinedExternalCapabilities(this.address))
   }
+  quarantinedResources(): ReadonlyMap<string, ReadonlySet<string>> {
+    return this.store.quarantinedExternalResources(this.address)
+  }
   inspect(through: number): InspectedEventRule[] {
     this.index(through)
     return this.book.rules.map(rule => {

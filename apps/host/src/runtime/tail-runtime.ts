@@ -965,6 +965,22 @@ export class TailRoundRuntime {
     }
     return this.state()
   }
+  async logicalTime(): Promise<number> {
+    return this.#runtime.logicalTime()
+  }
+  async advanceLogicalTime(targetTime: number): Promise<HostState> {
+    if (this.#regenerating || this.#closed || this.#escaping) throw new HostBusyError('请等待当前操作完成后推进时间。')
+    if (this.#busy && (await this.state()).background) await this.#interruptIfBusy()
+    this.#begin()
+    try {
+      this.#activateEventBranch()
+      const state = await this.#runtime.advanceLogicalTime(targetTime)
+      this.#write({ ...this.#selection, tail: null })
+      return state
+    } finally {
+      this.#end()
+    }
+  }
   async saveNode(title: string) {
     // Off-scene work is presented as idle; saving cancels it instead of rejecting the player.
     if (this.#busy && (await this.state()).background) await this.#interruptIfBusy()
