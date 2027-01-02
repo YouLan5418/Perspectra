@@ -53,6 +53,8 @@ export interface PlayerActionReceipt {
 }
 
 export interface PlayerView {
+  /** 只在世界逻辑时钟推进后下发。 */
+  readonly logicalTime?: number
   readonly externalCapabilityNotice?: string
   activityStage?: (import('@perspectra/sdk/contracts').ActivityStageView & { readonly moduleId: string }) | null
   game: { title: string }
@@ -217,6 +219,7 @@ export interface PlayerView {
 }
 export const PLAYER_VIEW_PATCH_FIELDS = [
   'game',
+  'logicalTime',
   'player',
   'scene',
   'status',

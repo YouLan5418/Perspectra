@@ -21,6 +21,7 @@ import {
   type BusinessRejection,
   type ActionAffordance,
   canonicalizeWorldJson,
+  deterministicId,
   hashWorldJson,
   jsonTextAt,
   MESSAGE_DEFINITION_ID,
@@ -97,6 +98,9 @@ import {
   itemIsReachable,
   adjudicateItemChanges,
   ruledItemChanges,
+  type ElapsedDomainSnapshot,
+  type PhysicalWriteAuthority,
+  type WorldRoundEffects,
   type WorldExecutionEngine,
   type GameplayAccess,
 } from '@perspectra/core'
@@ -229,6 +233,7 @@ export class GameplayRuntime {
   readonly #characterIds: ReadonlySet<string>
   readonly #locationIds: ReadonlySet<string>
   #afterActions: readonly Module[] = []
+  #elapsedModules: readonly Module[] = []
   #withPoints: readonly Module[] = []
   readonly operations: OperationRegistry
   readonly #offerResolver: OfferResolver
@@ -250,6 +255,8 @@ export class GameplayRuntime {
   }
   // Registration and Fiber disposal replace these lists. An in-flight derivation keeps its original order.
   #indexHooks() {
+    // 到期模块按注册顺序串联，独立于行动派生钩子的 ID 排序。
+    this.#elapsedModules = [...this.#modules.values()].filter(m => m.definition.onTimeElapsed)
     const modules = [...this.#modules.values()]
       .filter(m => m.definition.afterAction || m.definition.activityHooks?.length)
       .sort((a, b) => a.definition.id.localeCompare(b.definition.id, 'en'))
@@ -523,6 +530,8 @@ export class GameplayRuntime {
       restrictions: (raw.restrictions ?? []).map(rule => ({ ...rule, operations: copy(rule.operations) })),
       wakeupSources: (raw.wakeupSources ?? []).map(source => ({ id: source.id, nominate: source.nominate })),
     }
+    if (data.onTimeElapsed !== undefined && typeof data.onTimeElapsed !== 'function')
+      throw new TypeError('GAMEPLAY_ON_TIME_ELAPSED_INVALID: ' + data.id)
     const components = data.components !== undefined ? new ComponentState(data.components) : undefined
     if (components && data.components!.some(({ key }) => [...this.#components.values()].some(state => state.has(key))))
       throw new TypeError('GAMEPLAY_DUPLICATE_COMPONENT')
@@ -616,7 +625,7 @@ export class GameplayRuntime {
     const unregister = this.operations.register(module, operations)
     this.#modules.set(data.id, module)
     if (components) this.#components.set(module, components)
-    const derives = data.afterAction || data.activityHooks?.length
+    const derives = data.afterAction || data.activityHooks?.length || data.onTimeElapsed
     if (derives) this.#indexHooks()
     for (const [key, validate] of activityValidators) this.#activityValidators.set(key, validate)
     for (const [reference, method] of methods) this.#methods.set(reference, method)
@@ -1628,19 +1637,145 @@ export class GameplayRuntime {
     }
   }
 
+  /** 只生成领域草稿。时钟、其他到期工作和本次结算由 Core 在同一事务中提交。 */
+  settleElapsedTime(
+    snapshot: ElapsedDomainSnapshot,
+    fromTime: number,
+    toTime: number,
+  ): Pick<WorldRoundEffects, 'events' | 'writeAuthority'> | undefined {
+    this.#ready()
+    if (!Number.isSafeInteger(fromTime) || !Number.isSafeInteger(toTime) || fromTime < 0 || toTime < fromTime)
+      throw new RangeError('GAMEPLAY_ELAPSED_TIME_INVALID')
+    if (fromTime === toTime || !this.#elapsedModules.length) return
+
+    const events: WorldEventDraft[] = []
+    const recipients = [...this.#characterIds]
+    const authority = (rights?: RuntimeDefinition['physicalEffects']) =>
+      ({
+        createTemplates: new Set(rights?.createTemplates),
+        containers: new Set(rights?.containers),
+        removeEntities: new Set(rights?.removeEntities),
+        removeTemplates: new Set(rights?.removeTemplates),
+      }) satisfies PhysicalWriteAuthority
+    const writeAuthority = authority()
+    for (const module of this.#elapsedModules) {
+      const prefix = withDrafts(snapshot.events, events)
+      const { id: moduleId, onTimeElapsed, physicalEffects } = module.definition
+      const actionId = deterministicId('elapsed', { headHash: snapshot.head.eventHash, fromTime, toTime, moduleId })
+      const input = readonlyData({
+        fromTime,
+        toTime,
+        elapsed: toTime - fromTime,
+        state: this.#truth(module, prefix),
+        world: {
+          locations: snapshot.manifest.locations.map(({ locationId, name }) => ({ locationId, name })),
+          entities: worldFactIndex(prefix)
+            .objects()
+            .map(({ parent, access, ...entity }) => ({
+              ...entity,
+              parent: { ...parent },
+              ...(access && { access: { ...access } }),
+            })),
+          components: this.#components.get(module)?.truth(prefix) ?? [],
+        },
+        activities: this.#ownedActivities(module, prefix),
+      })
+      const effects = this.#call(module, 'onTimeElapsed', () => onTimeElapsed!(input))
+      if (!Array.isArray(effects)) throw new TypeError('GAMEPLAY_ELAPSED_EFFECTS_INVALID')
+      if (!effects.length) continue
+      const computation = { actorId: undefined, actionId, created: new Set<string>() }
+      const source = { kind: 'cycle', cycleId: actionId } as const
+      const drafts: WorldEventDraft[] = []
+      // 隔离返回值，后续模块无法通过保留的对象引用更改已审草稿。
+      for (const effect of copy<readonly GameplayEffect[]>(effects)) {
+        const candidate = drafts.length ? withDrafts(prefix, drafts) : prefix
+        if (effect.kind === 'object') {
+          const draft = this.#objectEffect(module, effect, computation, candidate)
+          if (draft.eventType === 'entity.created')
+            computation.created.add((draft.data as { entityId: string }).entityId)
+          drafts.push(draft)
+        } else if (effect.kind === 'component') {
+          drafts.push(this.#componentEffect(module, effect, candidate, recipients, { ...source, moduleId }))
+        } else if (effect.kind === 'status') {
+          if (!Array.isArray(effect.changes) || !Array.isArray(effect.reveals))
+            throw new TypeError('GAMEPLAY_STATE_EFFECT_INVALID')
+          for (const change of effect.changes)
+            if (!module.keys.has(change.key)) throw new TypeError('GAMEPLAY_STATE_NOT_OWNED')
+          for (const reveal of effect.reveals)
+            if (!module.keys.has(reveal.key) || reveal.observerId !== reveal.holderId)
+              throw new TypeError('GAMEPLAY_CYCLE_REVEAL_NOT_OWNED')
+          const data = {
+            source,
+            changes: [...effect.changes],
+            reveals: [...effect.reveals],
+            ...(effect.description === undefined ? {} : { description: effect.description }),
+          }
+          module.state.validate(candidate, data, recipients)
+          drafts.push({ eventType: 'status.updated', eventVersion: 1, data })
+        } else throw new TypeError('GAMEPLAY_ELAPSED_EFFECT_UNSUPPORTED: ' + effect.kind)
+      }
+      // 必须先按单模块写权终审，再把已通过的前缀和写权并入整批。
+      const own = authority(physicalEffects)
+      assertPhysicalEffects({ manifest: snapshot.manifest, events: prefix, drafts, writeAuthority: own })
+      for (const key of Object.keys(own) as (keyof PhysicalWriteAuthority)[])
+        for (const id of own[key]) writeAuthority[key].add(id)
+      events.push(...drafts)
+    }
+    if (!events.length) return
+    this.validateCandidate(withDrafts(snapshot.events, events))
+    return { events, writeAuthority }
+  }
+
+  #componentEffect(
+    module: Module,
+    effect: Extract<GameplayEffect, { kind: 'component' }>,
+    prefix: readonly RulebookEvent[],
+    recipients: readonly string[],
+    source: WorldJsonObject,
+  ): WorldEventDraft {
+    const state = this.#components.get(module)
+    if (!state) throw new TypeError('GAMEPLAY_COMPONENT_NOT_OWNED')
+    const facts = worldFactIndex(prefix)
+    const object = (id: string) => facts.object(id)
+    const reveals = state.validateEvent(prefix, effect, recipients, {
+      locationIds: this.#locationIds,
+      object,
+      visibleTo: (id, target) => componentVisibility(object, id, facts.location(id))(target),
+    })
+    return {
+      eventType: 'component.updated',
+      eventVersion: 1,
+      data: {
+        source,
+        changes: effect.changes,
+        reveals,
+        ...(effect.description === undefined ? {} : { description: effect.description }),
+      },
+    }
+  }
+
   #objectEffect(
     module: Module,
     effect: Extract<GameplayEffect, { kind: 'object' }>,
-    computation: Computation,
+    computation: Computation | { actorId: undefined; actionId: string; created: Set<string>; creations?: number },
     prefix: readonly RulebookEvent[],
   ): WorldEventDraft {
     const { actorId, actionId } = computation
     const { id: sourceModuleId, physicalEffects: rights } = module.definition
-    const source = { characterId: actorId, interactionId: actionId, sourceModuleId }
+    const source = {
+      ...(actorId === undefined ? {} : { characterId: actorId }),
+      interactionId: actionId,
+      sourceModuleId,
+    }
     const facts = worldFactIndex(prefix)
-    const location = facts.location(actorId)
-    const reachable = componentVisibility(id => facts.object(id), actorId, location, 'reachable')
-    const canMove = (id: string) => rights?.entities?.includes(id) || reachable({ kind: 'entity', id })
+    // 系统结算没有可借用的角色视野或背包权限。
+    const reachable =
+      actorId === undefined
+        ? undefined
+        : componentVisibility(id => facts.object(id), actorId, facts.location(actorId), 'reachable')
+    const canMove = (id: string) =>
+      rights?.entities?.includes(id) ||
+      (computation.actorId === undefined ? computation.created.has(id) : reachable!({ kind: 'entity', id }))
     const parentFor = (parent: ObjectParent, moving?: string) => {
       statusExact(statusObject(parent), ['kind', 'id'])
       const { kind, id } = parent
@@ -1683,6 +1818,14 @@ export class GameplayRuntime {
       computation.creations = ordinal + 1
       const entityId = deterministicEntityId({ actionId, ordinal, sourceModuleId })
       if (facts.object(entityId) || facts.isTombstone(entityId)) throw new TypeError('GAMEPLAY_ENTITY_ID_REUSED')
+      const { externalRef } = effect
+      if (externalRef !== undefined) {
+        statusExact(statusObject(externalRef), ['capability', 'externalId'])
+        const capability = jsonTextAt(externalRef.capability, 'externalRef.capability')
+        const externalId = jsonTextAt(externalRef.externalId, 'externalRef.externalId')
+        if (capability.length > 128 || externalId.length > 256) throw new TypeError('GAMEPLAY_EXTERNAL_REF_INVALID')
+        if (facts.hasExternalRef(capability, externalId)) throw new TypeError('GAMEPLAY_EXTERNAL_REF_DUPLICATE')
+      }
       const name = effect.name ?? template.name
       const access = effect.access ?? template.access
       if (access !== undefined) {
@@ -1699,6 +1842,7 @@ export class GameplayRuntime {
           templateId,
           kind: appearance(effect.appearance ?? template.kind),
           parent: parentFor(effect.parent),
+          ...(externalRef === undefined ? {} : { externalRef }),
           ...(name === undefined ? {} : { name: jsonTextAt(name, 'entity.name') }),
           ...(access && { access }),
         },
@@ -1732,7 +1876,8 @@ export class GameplayRuntime {
         throw new TypeError('GAMEPLAY_CONTAINER_NOT_EMPTY')
       return { eventType: 'entity.removed', eventVersion: 1, data: { ...source, entityId, fromParent } }
     }
-    if (!canMove(entityId)) throw new TypeError('GAMEPLAY_ITEM_NOT_REACHABLE')
+    if (!canMove(entityId))
+      throw new TypeError(actorId === undefined ? 'GAMEPLAY_ENTITY_NOT_DECLARED' : 'GAMEPLAY_ITEM_NOT_REACHABLE')
     if (effect.op === 'reparent') {
       const toParent = parentFor(effect.toParent, entityId)
       if (toParent.kind === parent.kind && toParent.id === parent.id) throw new TypeError('GAMEPLAY_PARENT_UNCHANGED')
@@ -1743,6 +1888,7 @@ export class GameplayRuntime {
       eventType: 'entity.upsert',
       eventVersion: 1,
       data: {
+        ...(actorId === undefined ? source : {}),
         entityId,
         kind: appearance(effect.appearance),
         locationId: parent.kind === 'location' ? parent.id : null,
@@ -1788,36 +1934,20 @@ export class GameplayRuntime {
         if (effect.kind === 'object') {
           events.push(this.#objectEffect(module, effect, computation, withDrafts(computation.events, events)))
         } else if (effect.kind === 'component') {
-          const state = this.#components.get(module)
-          if (!state) throw new TypeError('GAMEPLAY_COMPONENT_NOT_OWNED')
           const prefix = withDrafts(computation.events, events)
-          const facts = worldFactIndex(prefix)
           const scene = effect.reveals?.length ? this.#scene(prefix, computation.actorId) : []
           const recipients = computation.recipients.filter(id => scene.includes(id))
-          const object = (id: string) => facts.object(id)
-          const reveals = state.validateEvent(prefix, effect, recipients, {
-            locationIds: this.#locationIds,
-            object,
-            visibleTo: (id, target) => componentVisibility(object, id, facts.location(id))(target),
-          })
           const source =
             sourceCycleId !== undefined
               ? { kind: 'cycle', cycleId: sourceCycleId }
               : { kind: 'operation', operation, actorId: computation.actorId }
-          events.push({
-            eventType: 'component.updated',
-            eventVersion: 1,
-            data: {
-              source: {
-                ...source,
-                moduleId: module.definition.id,
-                ...(computation.activityKey ? { activityKey: computation.activityKey } : {}),
-              },
-              changes: effect.changes,
-              reveals,
-              ...(effect.description === undefined ? {} : { description: effect.description }),
-            },
-          })
+          events.push(
+            this.#componentEffect(module, effect, prefix, recipients, {
+              ...source,
+              moduleId: module.definition.id,
+              ...(computation.activityKey ? { activityKey: computation.activityKey } : {}),
+            }),
+          )
         } else if (effect.kind === 'status-result') {
           if (cycle) throw new TypeError('GAMEPLAY_OPERATION_RESULT_OUTSIDE_OPERATION')
           const result = parseStatusOperationResult(

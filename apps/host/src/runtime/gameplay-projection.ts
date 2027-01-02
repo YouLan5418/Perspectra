@@ -1,7 +1,19 @@
 import type { RulebookEvent } from '@perspectra/core/kernel'
+import { foldEvents } from '@perspectra/core/store'
 import type { PlayerView } from '@perspectra/frontend'
 import type { CommunicationRuntime } from './communication-runtime.ts'
 import type { StatusRuntime } from './status-runtime.ts'
+
+/** 只读取当前分支前缀中的最后一个时钟检查点，旧世界省略该字段。 */
+export const projectLogicalTime = foldEvents<number | undefined>((previous, events, start) => {
+  for (let i = events.length - 1; i >= start; i--) {
+    const event = events[i]!
+    if (event.eventType !== 'world.logical-time-advanced') continue
+    const time = (event.data as { time: number }).time
+    return Number.isSafeInteger(time) && time > 0 ? time : undefined
+  }
+  return previous
+})
 
 /**
  * A status value as the player reads it: pack ids (characters, places, items) become their names, a list reads
