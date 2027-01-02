@@ -33,7 +33,7 @@ import {
 } from './deferred-state.ts'
 import { hasProjection, inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
 import { assertPhysicalEffects } from './item-effects.ts'
-import { isRuntimeEvent } from '../store/runtime-events.ts'
+import { isRuntimeEvent, PACK_UPGRADED_EVENT } from '../store/runtime-events.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
 export interface WorldRoundSnapshot {
@@ -491,6 +491,7 @@ export function validateWorldRoundEffects(
     allowedMovers: effects.allowedMovers,
   })
   for (const event of effects.events) {
+    if (event.eventType === PACK_UPGRADED_EVENT) throw new TypeError('pack upgrade is owned by the core')
     if (event.eventType === clockEvent) throw new TypeError('logical time is owned by the core')
     if (event.eventType === 'world.tick-advanced') throw new TypeError('round tick is owned by the core')
     if (

@@ -503,10 +503,18 @@ export interface WorldPackCompileOptionsV5 {
   readonly limitsProfile: typeof WORLD_PACK_LIMITS_PROFILE_V2
   /** Trusted package descriptions installed by the Host; the world only selects among them. */
   readonly interactionPackages: readonly InteractionPackageDescription[]
+  /** 可选扩展层目录列表，按顺序与基础包确定性组合为唯一不可变编译包。 */
+  readonly layers?: readonly string[]
 }
 
 export interface CompiledWorldPackV5 extends WorldPackComposition {
   readonly requiresPlugins?: readonly WorldPackPluginRequirement[]
+  /** 多包组合编译时的有序扩展层指纹；单一世界包省略以保持旧包哈希零变动。 */
+  readonly composedLayers?: readonly {
+    readonly packId: string
+    readonly packVersion: string
+    readonly packHash: WorldHash
+  }[]
   readonly compiledSchemaVersion: typeof WORLD_PACK_COMPILED_SCHEMA_VERSION_V5
   readonly packId: WorldPackId
   readonly packVersion: string

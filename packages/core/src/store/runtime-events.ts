@@ -1,4 +1,15 @@
-import { jsonArrayAt, jsonKeysAt, jsonObjectAt, jsonTextAt, type WorldEventDraft } from '@perspectra/sdk/contracts'
+import {
+  jsonArrayAt,
+  jsonHashAt,
+  jsonKeysAt,
+  jsonObjectAt,
+  jsonTextAt,
+  jsonUniqueAt,
+  type WorldEventDraft,
+} from '@perspectra/sdk/contracts'
+
+/** Core 专用冷升级修订事件名；普通回合与玩法裁定不得直接提交。 */
+export const PACK_UPGRADED_EVENT = 'pack.upgraded'
 
 const dispatchFields = ['actionId', 'branchId', 'actorId', 'operation', 'capability', 'version', 'method']
 
@@ -72,6 +83,7 @@ const RUNTIME_EVENT_TYPES = new Set([
   'entity.access-changed',
   'entity.removed',
   'component.updated',
+  PACK_UPGRADED_EVENT,
 ])
 
 /** 运行时记账与 V2 动态世界事件不写入 v10 冻结清单，避免改变既有世界的清单和创世哈希。 */
@@ -156,6 +168,43 @@ export function isRuntimeEvent({ eventType, eventVersion, data }: WorldEventDraf
     if (row.characterId !== undefined) jsonTextAt(row.characterId, `${eventType}.characterId`)
     if (row.interactionId !== undefined) jsonTextAt(row.interactionId, `${eventType}.interactionId`)
     if (row.sourceModuleId !== undefined) jsonTextAt(row.sourceModuleId, `${eventType}.sourceModuleId`)
+    return true
+  }
+
+  if (eventType === PACK_UPGRADED_EVENT) {
+    jsonKeysAt(
+      row,
+      eventType,
+      ['fromManifestHash', 'toManifestHash', 'fromPackHash', 'toPackHash', 'revisionId', 'upgradeKind'],
+      { optional: ['addedLocationIds', 'addedEntityIds', 'addedTemplateIds', 'addedCharacterIds', 'layers'] },
+    )
+    const fromManifestHash = jsonHashAt(row.fromManifestHash, `${eventType}.fromManifestHash`)
+    const toManifestHash = jsonHashAt(row.toManifestHash, `${eventType}.toManifestHash`)
+    const fromPackHash = jsonHashAt(row.fromPackHash, `${eventType}.fromPackHash`)
+    const toPackHash = jsonHashAt(row.toPackHash, `${eventType}.toPackHash`)
+    if (fromManifestHash === toManifestHash || fromPackHash === toPackHash)
+      throw new TypeError(`invalid ${eventType}: revision hashes must change`)
+    jsonTextAt(row.revisionId, `${eventType}.revisionId`)
+    if (row.upgradeKind !== 'cosmetic' && row.upgradeKind !== 'additive')
+      throw new TypeError(`invalid ${eventType}.upgradeKind`)
+    for (const field of ['addedLocationIds', 'addedEntityIds', 'addedTemplateIds', 'addedCharacterIds'] as const) {
+      if (row[field] === undefined) continue
+      const items = jsonArrayAt(row[field], `${eventType}.${field}`).map((entry, index) =>
+        jsonTextAt(entry, `${eventType}.${field}[${index}]`),
+      )
+      jsonUniqueAt(items, `${eventType}.${field}`)
+    }
+    if (row.layers !== undefined) {
+      const layers = jsonArrayAt(row.layers, `${eventType}.layers`)
+      if (layers.length > 32) throw new TypeError(`invalid ${eventType}.layers`)
+      for (let i = 0; i < layers.length; i++) {
+        const layer = jsonObjectAt(layers[i], `${eventType}.layers[${i}]`)
+        jsonKeysAt(layer, `${eventType}.layers[${i}]`, ['packId', 'packVersion', 'packHash'])
+        jsonTextAt(layer.packId, `${eventType}.layers[${i}].packId`)
+        jsonTextAt(layer.packVersion, `${eventType}.layers[${i}].packVersion`)
+        jsonHashAt(layer.packHash, `${eventType}.layers[${i}].packHash`)
+      }
+    }
     return true
   }
 

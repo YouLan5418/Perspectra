@@ -151,6 +151,12 @@ export interface ContentPackManifestBindingV2 extends WorldJsonObject {
   readonly memory: readonly WorldJsonValue[]
   readonly documents: readonly WorldJsonValue[]
   readonly markdown: readonly WorldJsonValue[]
+  /** 启动前确定性多包组合产生的扩展层指纹列表；单一世界包编译时省略以保持既有哈希不变。 */
+  readonly composedLayers?: readonly {
+    readonly packId: string
+    readonly packVersion: string
+    readonly packHash: WorldHash
+  }[]
 }
 
 export interface ContentPackCharacterSpecV2 extends CharacterSpec {

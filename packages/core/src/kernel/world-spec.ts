@@ -132,22 +132,27 @@ function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 
   jsonArrayAt(root.playerBindings, 'StoredWorldManifest.playerBindings')
   {
     const contentPack = jsonObjectAt(root.contentPack, 'StoredWorldManifest.contentPack')
-    jsonKeysAt(contentPack, 'StoredWorldManifest.contentPack', [
-      'schemaVersion',
-      'packId',
-      'packVersion',
-      'packHash',
-      'compiler',
-      'pluginLocks',
-      'vocabularyLocks',
-      'registryLocks',
-      'runtimeCapabilities',
-      'presentation',
-      'initialFacts',
-      'memory',
-      'documents',
-      'markdown',
-    ])
+    jsonKeysAt(
+      contentPack,
+      'StoredWorldManifest.contentPack',
+      [
+        'schemaVersion',
+        'packId',
+        'packVersion',
+        'packHash',
+        'compiler',
+        'pluginLocks',
+        'vocabularyLocks',
+        'registryLocks',
+        'runtimeCapabilities',
+        'presentation',
+        'initialFacts',
+        'memory',
+        'documents',
+        'markdown',
+      ],
+      { optional: ['composedLayers'] },
+    )
     if (contentPack.schemaVersion !== 2) throw new TypeError('stored Manifest contentPack schemaVersion is unsupported')
     jsonTextAt(contentPack.packId, 'StoredWorldManifest.contentPack.packId')
     jsonTextAt(contentPack.packVersion, 'StoredWorldManifest.contentPack.packVersion')
@@ -231,6 +236,18 @@ function validateRuntimeFields(value: WorldJsonValue): CompiledWorldManifestV10 
     jsonArrayAt(contentPack.memory, 'StoredWorldManifest.contentPack.memory')
     jsonArrayAt(contentPack.documents, 'StoredWorldManifest.contentPack.documents')
     jsonArrayAt(contentPack.markdown, 'StoredWorldManifest.contentPack.markdown')
+    if (contentPack.composedLayers !== undefined) {
+      const layers = jsonArrayAt(contentPack.composedLayers, 'StoredWorldManifest.contentPack.composedLayers')
+      if (layers.length > 32) throw new TypeError('StoredWorldManifest.contentPack.composedLayers exceeds limit')
+      for (let index = 0; index < layers.length; index++) {
+        const path = `StoredWorldManifest.contentPack.composedLayers[${index}]`
+        const layer = jsonObjectAt(layers[index], path)
+        jsonKeysAt(layer, path, ['packId', 'packVersion', 'packHash'])
+        jsonTextAt(layer.packId, `${path}.packId`)
+        jsonTextAt(layer.packVersion, `${path}.packVersion`)
+        jsonHashAt(layer.packHash, `${path}.packHash`)
+      }
+    }
   }
   parseReactionPolicy(root.reactionPolicy)
   parseManifestationPolicy(root.manifestationPolicy)

@@ -41,3 +41,5 @@ export {
 } from './player-input-jobs.ts'
 
 export * from './notice-prefix.ts'
+export * from './revision-types.ts'
+export { PACK_UPGRADED_EVENT } from './runtime-events.ts'
