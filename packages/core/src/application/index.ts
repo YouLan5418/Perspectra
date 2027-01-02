@@ -21,6 +21,17 @@ export {
 export * from './item-effects.ts'
 export * from './immediate-action.ts'
 export * from './action-observations.ts'
+export {
+  classifyWorldEventDraft,
+  settleActionEffects,
+  type ObjectEffect,
+  type ComponentEffect,
+  type MovementEffect,
+  type ActivityEffect,
+  type ExpressionEffect,
+  type ObservationProposal,
+  type DomainEffect,
+} from './action-settlement.ts'
 export * from './activity-progress.ts'
 export * from './move-effects.ts'
 export * from './execution-engine.ts'

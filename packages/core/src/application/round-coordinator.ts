@@ -36,7 +36,7 @@ import {
 import {
   createCoreRulebookRegistry,
   parsePlayerActionInput,
-  resolveManifestation,
+  type RulebookEvent,
   readRuntimeManifest,
   type CompiledWorldManifestV10,
   type PlayerActionInput,
@@ -57,10 +57,8 @@ import {
 } from '@perspectra/core/store'
 import { writerHeartbeat, writerLeaseRemaining } from '../store/writer-lease.ts'
 import { bindFrozenInteractionPerformance, resolveGroupAction, stepManifestation } from './action-groups.ts'
-import { actionObservations, movementRoute } from './action-observations.ts'
-import { actorTransfer } from './item-effects.ts'
-import { moveEffects, otherMoverObservations } from './move-effects.ts'
-import { bindPlayerProvisional, verifyPlayerProvisional } from './player-provisional.ts'
+import { includePlayerArrivals, prepareActionEffects, settleActionEffects } from './action-settlement.ts'
+import { bindPlayerProvisional } from './player-provisional.ts'
 import type { SceneDecisionService } from './scene-decision.ts'
 
 /** Minimal execution capability the coordinator needs from the runtime lane. */
@@ -550,44 +548,37 @@ export class RoundCoordinator {
       resolutionAuthority: resolutionAuthority('player', 'manual_player_immediate'),
       action: { actionType: playerAction.actionType, parameters: playerAction.parameters },
     })
-    const playerObservationScope = playerBaseResolution.observationScope ?? { scope: 'scene_public' as const }
-    let playerAudience =
-      this.options.sceneDecision !== undefined
-        ? this.options.sceneDecision.audienceForAction(this.#address, playerAction.actorId, history, head.headSeq, {
-            scope: playerObservationScope.scope,
-            ...(playerObservationScope.recipientIds === undefined
-              ? {}
-              : {
-                  recipientIds: playerObservationScope.recipientIds.map(value => brandId(value, 'CharacterId')),
-                }),
-          })
-        : undefined
-    const provisional = bindPlayerProvisional(this.#address, head.headSeq, head.eventHash, playerAction, {
-      ...playerBaseResolution,
-      events: [
-        ...playerBaseResolution.events,
-        ...(playerBaseResolution.status === 'accepted' && this.options.sceneDecision !== undefined
-          ? moveEffects({
-              scene: this.options.sceneDecision,
-              address: this.#address,
-              events: history,
-              headSeq: head.headSeq,
-              drafts: playerBaseResolution.events,
-            }).transitions
-          : []),
-      ],
-    })
-    const playerSteps = [
-      { action: playerAction, resolution: playerBaseResolution, provisional, audience: playerAudience },
-    ]
+    const prepareStep = (action: ActionRequest, resolution: RulebookResolution, prefix: readonly RulebookEvent[]) => {
+      const prepared = prepareActionEffects(
+        {
+          scene: this.options.sceneDecision,
+          address: this.#address,
+          history: prefix,
+          headSeq: head.headSeq,
+          resolution,
+        },
+        action.actorId,
+      )
+      return {
+        action,
+        resolution,
+        audience: prepared.audience,
+        provisional: bindPlayerProvisional(this.#address, head.headSeq, head.eventHash, action, prepared.resolution),
+      }
+    }
+    const first = prepareStep(playerAction, playerBaseResolution, history)
+    const provisional = first.provisional
+    const playerSteps = [first]
+    const provisionalPrefix = () =>
+      withDrafts(
+        history,
+        playerSteps.flatMap(step => step.provisional.binding.events.map(value => value.event)),
+      )
     if (intentSubmission !== undefined) {
       const stopped = new Set<string>()
       if (playerBaseResolution.status === 'rejected') stopped.add('player')
       for (const extra of intentSubmission.actions.slice(1)) {
-        const prefix = [
-          ...history,
-          ...playerSteps.flatMap(step => step.provisional!.binding.events.map(value => value.event)),
-        ]
+        const prefix = provisionalPrefix()
         const { resolution } = resolveGroupAction(extra, 'player', true, stopped, () =>
           this.#rulebook.resolve({
             manifest: this.#manifest,
@@ -601,81 +592,35 @@ export class RoundCoordinator {
             action: { actionType: extra.actionType, parameters: extra.parameters },
           }),
         )
-        const events = [
-          ...resolution.events,
-          ...(resolution.status === 'accepted' && this.options.sceneDecision !== undefined
-            ? moveEffects({
-                scene: this.options.sceneDecision,
-                address: this.#address,
-                events: prefix,
-                headSeq: head.headSeq,
-                drafts: resolution.events,
-              }).transitions
-            : []),
-        ]
-        const scope = resolution.observationScope ?? { scope: 'scene_public' as const }
-        const audience =
-          this.options.sceneDecision !== undefined
-            ? this.options.sceneDecision.audienceForAction(this.#address, extra.actorId, prefix, head.headSeq, {
-                scope: scope.scope,
-                ...(scope.recipientIds === undefined
-                  ? {}
-                  : { recipientIds: scope.recipientIds.map(id => brandId(id, 'CharacterId')) }),
-              })
-            : undefined
-        playerSteps.push({
-          action: extra,
-          resolution,
-          audience,
-          provisional: bindPlayerProvisional(this.#address, head.headSeq, head.eventHash, extra, {
-            ...resolution,
-            events,
-          }),
-        })
+        playerSteps.push(prepareStep(extra, resolution, prefix))
       }
     }
-    const s1History =
-      provisional === undefined
-        ? history
-        : withDrafts(
-            history,
-            playerSteps.flatMap(step => step.provisional!.binding.events.map(value => value.event)),
-          )
-    const s1Decision =
-      provisional === undefined
-        ? sceneDecision
-        : this.options.sceneDecision?.decideFromEvents(this.#address, playerAction.actorId, s1History, head.headSeq)
-    // Those where her own move takes her see her arrive. When another action's result moved her, they see only that
-    // she came, recorded with the other movers, never the action itself.
-    if (
-      provisional !== undefined &&
-      playerAction.actionType === 'move' &&
-      playerObservationScope.scope === 'scene_public' &&
-      playerAudience !== undefined &&
-      s1Decision !== undefined
-    ) {
-      playerAudience = {
-        ...playerAudience,
-        fullContentCharacterIds: [
-          ...new Set([...playerAudience.fullContentCharacterIds, ...s1Decision.observerIds]),
-        ].sort(compareWorldText),
-      }
-    }
-    playerSteps[0]!.audience = playerAudience
-    for (const step of playerSteps.slice(1)) {
-      if (
-        (step.resolution.observationScope?.scope ?? 'scene_public') === 'scene_public' &&
-        step.audience !== undefined &&
-        s1Decision !== undefined
-      ) {
-        step.audience = {
-          ...step.audience,
-          fullContentCharacterIds: [
-            ...new Set([...step.audience.fullContentCharacterIds, ...s1Decision.observerIds]),
-          ].sort(compareWorldText),
-        }
-      }
-    }
+    const s1Decision = this.options.sceneDecision?.decideFromEvents(
+      this.#address,
+      playerAction.actorId,
+      provisionalPrefix(),
+      head.headSeq,
+    )
+    if (s1Decision !== undefined) includePlayerArrivals(playerSteps, s1Decision.observerIds)
+    // 只有能看到每个分句的受众才可读取原文；移动的目的地不能随原文泄露。
+    const perObserver = (observerId: CharacterId): WorldJsonObject =>
+      intentSubmission === undefined ||
+      (observerId !== binding.characterId &&
+        !playerSteps.every(
+          step =>
+            step.resolution.status === 'accepted' &&
+            step.action.actionType !== 'move' &&
+            step.audience?.fullContentCharacterIds.includes(observerId),
+        ))
+        ? {}
+        : {
+            playerInput: {
+              actorId: binding.characterId,
+              sourceText: intentSubmission.sourceText,
+              sourceSpans: intentSubmission.sourceSpans,
+              note: '原始玩家输入，仅作解释证据；抽取可能不完整，原文不证明动作成功，也不替 NPC 决定行动。',
+            },
+          }
     const proposalContext: ProposalContext = {
       address: this.#address,
       roundId,
@@ -685,13 +630,13 @@ export class RoundCoordinator {
       candidateHash: hashWorldJson('world-player-candidate-s1', {
         baseHeadSeq: head.headSeq,
         baseTick: head.tick,
-        ...(provisional === undefined ? {} : { provisionalResolutionHash: provisional.hash }),
+        provisionalResolutionHash: provisional.hash,
         ...(intentSubmission === undefined
           ? {}
           : {
               playerGroupHash: hashWorldJson(
                 'player-provisional-group/v1',
-                playerSteps.map(step => step.provisional!.hash),
+                playerSteps.map(step => step.provisional.hash),
               ),
             }),
         playerAction,
@@ -780,7 +725,7 @@ export class RoundCoordinator {
     const observedCharacters = new Set<CharacterId>()
     const stoppedGroups = new Set<string>()
     for (const [ordinal, item] of ordered.entries()) {
-      const actionPrefix = withDrafts(history, events)
+      const step = playerSteps.find(step => step.action.actionId === item.action.actionId)!
       const groupPerformance = item.actionGroup?.manifestations[item.proposalOrdinal] ?? null
       const rulebookAction = bindFrozenInteractionPerformance(item.action, groupPerformance)
       const actionAuthority = resolutionAuthority(
@@ -792,75 +737,36 @@ export class RoundCoordinator {
         item.participantId,
         item.actionGroup !== undefined,
         stoppedGroups,
-        () => playerSteps.find(step => step.action.actionId === item.action.actionId)!.resolution,
+        () => step.resolution,
       )
-      const moves =
-        baseResolution.status === 'accepted' && this.options.sceneDecision !== undefined
-          ? moveEffects({
-              scene: this.options.sceneDecision,
-              address: this.#address,
-              events: actionPrefix,
-              headSeq: head.headSeq + events.length,
-              drafts: baseResolution.events,
-            })
-          : undefined
-      const resolution: RulebookResolution =
-        moves !== undefined && moves.moved.length > 0
-          ? { ...baseResolution, events: [...baseResolution.events, ...moves.transitions] }
-          : baseResolution
       const performance =
         item.actionGroup === undefined
           ? item.manifestation
           : skipped || item.action.actionType === 'interact'
             ? undefined
-            : stepManifestation(groupPerformance, resolution.status === 'accepted')
-      const hostManifestation =
-        performance === undefined
-          ? undefined
-          : {
-              proposal: performance,
-              resolution: resolveManifestation({
-                roundId,
-                actionId: item.action.actionId,
-                actorId: item.action.actorId,
-                manifestation: performance,
-                events: actionPrefix,
-              }),
-            }
-      const manifestation = hostManifestation ?? resolution.manifestation
+            : stepManifestation(groupPerformance, baseResolution.status === 'accepted')
+      const settled = settleActionEffects({
+        mode: 'round',
+        scene: this.options.sceneDecision,
+        address: this.#address,
+        history,
+        headSeq: head.headSeq,
+        priorEvents: events,
+        action: item.action,
+        roundId,
+        participantId: item.participantId,
+        order: ordinal,
+        playerTurnId,
+        playerBindings: this.#manifest.playerBindings,
+        resolution: baseResolution,
+        provisional: step.provisional,
+        audience: step.audience,
+        skipped,
+        performance,
+        perObserver,
+      })
+      const { resolution, resolvedEvents, manifestation } = settled
       const manifestationResolution = manifestation?.resolution
-      const resolvedEvents =
-        hostManifestation === undefined
-          ? resolution.events
-          : [...resolution.events, ...hostManifestation.resolution.events]
-      if (item.sourceRole === 'player' && provisional !== undefined) {
-        verifyPlayerProvisional(
-          playerSteps.find(step => step.action.actionId === item.action.actionId)!.provisional!,
-          item.action,
-          { ...resolution, events: resolvedEvents },
-        )
-      }
-      const actionAudience =
-        item.sourceRole === 'player' && provisional !== undefined
-          ? playerSteps.find(step => step.action.actionId === item.action.actionId)!.audience
-          : this.options.sceneDecision !== undefined
-            ? this.options.sceneDecision.audienceForAction(
-                this.#address,
-                item.action.actorId,
-                actionPrefix,
-                head.headSeq + events.length,
-                {
-                  scope: resolution.observationScope?.scope ?? 'scene_public',
-                  ...(resolution.observationScope?.recipientIds === undefined
-                    ? {}
-                    : {
-                        recipientIds: resolution.observationScope.recipientIds.map(value =>
-                          brandId(value, 'CharacterId'),
-                        ),
-                      }),
-                },
-              )
-            : undefined
       const candidateHashBefore = candidateHash
       const ruleTraceHash = hashWorldJson('round-rule-trace', {
         rulebook: this.#manifest.rulebook,
@@ -901,132 +807,9 @@ export class RoundCoordinator {
         ...(resolution.interactionTrace === undefined ? {} : { interaction: resolution.interactionTrace }),
       })
       if (item.sourceRole === 'player' && playerResolution === undefined) playerResolution = resolution
-      events.push(...resolvedEvents, {
-        eventType: 'action.resolved',
-        eventVersion: 1,
-        data: {
-          roundId,
-          actionId: item.action.actionId,
-          participantId: item.participantId,
-          actorId: item.action.actorId,
-          actionType: item.action.actionType,
-          sourceRole: item.sourceRole,
-          ...(item.sourceRole === 'player' && playerTurnId !== undefined ? { playerTurnId } : {}),
-          order: ordinal,
-          accepted: resolution.status === 'accepted',
-          reason: resolution.reason ?? null,
-          ...(resolution.rejection === undefined ? {} : { rejection: resolution.rejection }),
-          ...(manifestationResolution === undefined ? {} : { manifestationStatus: manifestationResolution.status }),
-        },
-      })
-      const publicSpeech = resolution.events.find(event => event.eventType === 'character.speak')
-      const publicManifestation = resolvedEvents.find(event => event.eventType === 'character.manifested')
-      const publicInteraction = actorTransfer(item.action.actionId, resolution.events)
-
-      // Only the player's own move action carries her route; a move another action's result made is recorded like
-      // any other mover's below, so those she arrives among see her come and nothing of the action.
-      const ownMove = item.action.actionType === 'move'
-      const route =
-        item.sourceRole === 'player' &&
-        ownMove &&
-        resolution.status === 'accepted' &&
-        this.options.sceneDecision !== undefined
-          ? movementRoute(
-              this.options.sceneDecision,
-              this.#address,
-              resolvedEvents.find(
-                event =>
-                  event.eventType === 'character.moved' &&
-                  (event.data as WorldJsonObject).characterId === item.action.actorId,
-              ),
-              { events: actionPrefix, asOfSeq: head.headSeq + events.length },
-              {
-                events: [...actionPrefix, ...resolvedEvents],
-                asOfSeq: head.headSeq + events.length + resolvedEvents.length,
-              },
-            )
-          : undefined
-      const audience = actionAudience ?? {
-        fullContentCharacterIds: this.options.sceneDecision?.decideFromEvents(
-          this.#address,
-          binding.characterId,
-          withDrafts(history, events),
-          head.headSeq,
-        ).visibleResultCharacterIds ?? [binding.characterId],
-        occurrenceOnlyCharacterIds: [],
-      }
-      const observed = actionObservations({
-        roundId,
-        actionId: item.action.actionId,
-        actorId: item.action.actorId,
-        actionType: item.action.actionType,
-        status: resolution.status,
-        // Suppress only the automatic scene reaction. Attention and explicit triggers still see the move.
-        ...(item.sourceRole === 'player' &&
-        (ownMove || (item.action.actionType === 'interact' && resolution.sceneReaction === false))
-          ? { sceneReaction: false }
-          : {}),
-        skipped,
-        audience,
-        ...(route === undefined ? {} : { route }),
-        shared: {
-          reason: resolution.reason ?? null,
-          ...(publicSpeech === undefined ? {} : { speech: publicSpeech.data }),
-          ...(publicManifestation === undefined ? {} : { manifestation: publicManifestation.data }),
-          ...(publicInteraction === undefined ? {} : { interaction: publicInteraction.data }),
-        },
-        // Keep the complete source distinct from the extracted expression and adjudicated facts.
-        // A partial audience must never receive a private sibling clause or a move destination.
-        perObserver: observerId =>
-          item.sourceRole !== 'player' ||
-          intentSubmission === undefined ||
-          (observerId !== binding.characterId &&
-            !playerSteps.every(
-              step =>
-                step.resolution.status === 'accepted' &&
-                step.action.actionType !== 'move' &&
-                step.audience?.fullContentCharacterIds.includes(observerId),
-            ))
-            ? {}
-            : {
-                playerInput: {
-                  actorId: binding.characterId,
-                  sourceText: intentSubmission.sourceText,
-                  sourceSpans: intentSubmission.sourceSpans,
-                  note: '原始玩家输入，仅作解释证据；抽取可能不完整，原文不证明动作成功，也不替 NPC 决定行动。',
-                },
-              },
-        playerBindings: this.#manifest.playerBindings,
-      })
-      // Those a rule moved along with the actor, such as a follower, are seen going and coming too.
-      const others =
-        moves !== undefined
-          ? otherMoverObservations({
-              scene: this.options.sceneDecision!,
-              address: this.#address,
-              roundId,
-              actionId: item.action.actionId,
-              actorId: item.sourceRole !== 'player' || ownMove ? item.action.actorId : undefined,
-              moved: moves.moved,
-              before: { events: actionPrefix, asOfSeq: head.headSeq + events.length },
-              after: {
-                events: [...actionPrefix, ...resolvedEvents],
-                asOfSeq: head.headSeq + events.length + resolvedEvents.length,
-              },
-              playerBindings: this.#manifest.playerBindings,
-              observationId: (moverId, observerId) =>
-                deterministicId('observation:moved-character', {
-                  roundId,
-                  actionId: item.action.actionId,
-                  moverId,
-                  observerId,
-                }),
-            })
-          : undefined
-      for (const observerId of [...observed.observerIds, ...(others?.observerIds ?? [])])
-        observedCharacters.add(observerId)
-      events.push(...observed.events, ...(others?.events ?? []))
-      outbox.push(...observed.outbox, ...(others?.outbox ?? []))
+      for (const observerId of settled.observerIds) observedCharacters.add(observerId)
+      events.push(...settled.events)
+      outbox.push(...settled.outbox)
     }
     events.push({ eventType: 'world.tick-advanced', eventVersion: 1, data: { tick: head.tick + 1, roundId } })
     const cognitiveCharacters = new Set<CharacterId>()
@@ -1046,10 +829,10 @@ export class RoundCoordinator {
       actions,
       resolutions,
       finalCandidateHash: candidateHash,
-      ...(provisional === undefined ? {} : { playerProvisional: provisional }),
+      playerProvisional: provisional,
       ...(intentSubmission === undefined
         ? {}
-        : { playerSubmission: intentSubmission, playerProvisionalGroup: playerSteps.map(step => step.provisional!) }),
+        : { playerSubmission: intentSubmission, playerProvisionalGroup: playerSteps.map(step => step.provisional) }),
     } as const
     this.#renewLease()
     testBoundaries()?.beforeCommit()
