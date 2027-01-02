@@ -183,7 +183,10 @@ export function completeTurnTools(
         return (
           !call.argumentsError &&
           receipt.status === 'accepted' &&
-          ((call.name === 'express' && receipt.kind === 'express' && call.arguments.scope !== 'self') ||
+          ((call.name === 'express' &&
+            receipt.kind === 'express' &&
+            call.arguments.scope !== 'self' &&
+            (!turn.singleDecision || call.arguments.scope === undefined || call.arguments.scope === 'scene_public')) ||
             (turn.replayableActions?.has(call.id) && receipt.kind === 'world_action'))
         )
       })
@@ -277,10 +280,11 @@ export function turnTranscript(
         state.replayableActions = new Set()
         for (const tool of state.pending) {
           const entry = call.catalog?.entries.find(e => e.name === tool.name)
-          if (entry?.kind !== 'world_action') continue
-          // A named tool can carry private authored text. Only retain the selection
+          // Never carry an activity operation (including private arguments) across wakes.
+          if (entry?.kind !== 'world_action' || call.catalog?.singleDecision) continue
+          // Any interaction can carry private authored text. Only retain the selection
           // itself, and never rewrite a call to drop fields before replaying it.
-          if (entry.name !== entry.actionType) {
+          if (entry.actionType === 'interact') {
             const args = objectValue(tool.arguments)
             if (!args || Object.keys(args).some(k => k !== 'choice' && k !== 'arguments')) continue
             if (args.choice !== undefined && typeof args.choice !== 'number') continue

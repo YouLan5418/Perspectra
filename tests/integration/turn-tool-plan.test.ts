@@ -7,7 +7,11 @@ import { ChoiceSequence } from '../../packages/providers/src/chat/tool-catalog.t
 import { sendModel } from '../../apps/host/src/runtime/character-decision.ts'
 import { validateAndBind } from '../../apps/host/src/runtime/decision-format.ts'
 import { decodeNativeCalls } from '../../packages/providers/src/chat/tool-encoding.ts'
-import { type ToolProtocolMode } from '../../packages/providers/src/chat/turn-proposal.ts'
+import {
+  turnTranscript,
+  type ToolProtocolMode,
+  type TurnSession,
+} from '../../packages/providers/src/chat/turn-proposal.ts'
 import type { ChatCall } from '../../packages/providers/src/chat/wire.ts'
 import { prepareToolCall } from '../../packages/providers/src/chat/character-turn-call.ts'
 
@@ -72,7 +76,7 @@ it('does not route a local control through the same short id as a named gameplay
   const call = prepareToolCall(
     request(
       [
-        { ...offer(id, 'search_room'), bindingId: 'operation:175c7e33038ed5bca4418bab' },
+        { ...offer(id, 'search_room', 'desk', 'auto'), bindingId: 'operation:175c7e33038ed5bca4418bab' },
         { ...offer(id, undefined, 'control', 'interaction'), bindingId: 'activity:session' },
       ],
       { activity: { id: 'activity:session' } },
@@ -247,10 +251,248 @@ it('keeps old calls, fallbacks and prior windows free of private routes', () => 
   }
 })
 
+it.each(['native_multi', 'batch_single'] as const)('separates public declarations from activity grants on %s', mode => {
+  const cachedQueries = ['recall_observations', 'recall_messages'].map(name => ({ ...map, name }))
+  const menu = new ChoiceSequence()
+  const options = { frozen: true, cachedQueries }
+  const before = prepareToolCall(request([], { turnQueries: cachedQueries }, mode), menu, options)
+  const active = prepareToolCall(
+    {
+      ...request(
+        [],
+        {
+          turnQueries: [],
+          activity: { id: 'game', revision: 1 },
+          expressionPolicy: { speech: 'none', narration: false },
+        },
+        mode,
+      ),
+      canContinueAfterPublish: true,
+      canExpressBeforeAction: true,
+    },
+    menu,
+    options,
+  )
+  expect.soft(active.tools).toEqual(before.tools)
+  expect.soft(active.schema).toEqual(before.schema)
+  expect.soft(active.catalog!.entries.map(e => e.name)).toEqual(['abstain'])
+  expect.soft(active.rendered!.input.context.turnQueries).toBeUndefined()
+  expect.soft(active.messages[1]!.content).not.toMatch(/endTurn=false|可先表达再行动|表达后可继续|行动前表达/)
+  if (mode === 'native_multi') {
+    expect.soft(before.messages[1]!.content).toMatch(/【当前处境】.*recall_observations、recall_messages/s)
+    expect.soft(before.messages[1]!.content).not.toContain(map.description)
+    for (const [name, args, hint] of [
+      ['move', { locationId: 'hall' }, /禁止移动/],
+      ['retire_habit', { habitId: 'read' }, /停用习惯/],
+      ['recall_observations', {}, /不可查询/],
+      ['recall_messages', {}, /不可查询/],
+    ] as const)
+      expect.soft(() => proposal(active, { name, id: 'x', arguments: args })).toThrow(hint)
+  }
+})
+
+it('retains explicit native activity tools with private binding and clears numbers on expression-only steps', () => {
+  const menu = new ChoiceSequence()
+  const input = request([offer(search, 'search_room')], { activity: { id: 'game', revision: 1 } })
+  const first = prepareToolCall(input, menu)
+  expect.soft(names(first)).toContain('search_room')
+  expect(JSON.stringify(first.tools)).not.toMatch(/private-|desk/)
+  const aside = prepareToolCall({ ...input, canPerform: false, expressionOnly: true }, menu)
+  expect(names(aside)).not.toContain('search_room')
+  const next = prepareToolCall(input, menu)
+  expect.soft(Object.keys(next.catalog!.bindings!)).toEqual(['2'])
+  expect(() => proposal(next, invoke('search_room', 1))).toThrow()
+  expect(() => proposal(next, invoke('interact', 2))).toThrow()
+  expect(proposal(next, invoke('search_room', 2))[0]).toMatchObject({
+    parameters: { bindingId: 'private-binding-desk', arguments: { area: 'desk', note: '记下来' } },
+  })
+  expect(() => proposal(next, invoke('search_room', 2, 'x', { note: 'test', area: 'window' }))).toThrow()
+  expect(() => proposal(next, invoke('search_room', 2), invoke('search_room', 2, 'other'))).toThrow('只能执行一项')
+})
+
+function settle(
+  call: ChatCall,
+  tool: Parameters<typeof decodeNativeCalls>[0][number],
+  kind: 'express' | 'world_action',
+) {
+  expect(proposal(call, tool)).toHaveLength(1)
+  const session: TurnSession = {}
+  const transcript = turnTranscript(session, 'actor', call)
+  expect(transcript.outcome).toBeDefined()
+  const counts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  transcript.append({
+    role: 'assistant',
+    api: 'openai-completions',
+    provider: 'openai',
+    model: 'fixture',
+    timestamp: 0,
+    stopReason: 'toolUse',
+    usage: { ...counts, totalTokens: 0, cost: { ...counts, total: 0 } },
+    content: [{ type: 'toolCall', ...tool, arguments: tool.arguments as WorldJsonObject }],
+  })
+  completeTurnTools(session, [{ kind, status: 'accepted', callId: tool.id }])
+  return transcript.outcome!.calls
+}
+
+it.each(['scene_public', 'private', 'direct', 'self'])('only retains public activity speech for replay (%s)', scope => {
+  const call = prepareToolCall(request([], { activity: { id: 'game', revision: 1 } }), new ChoiceSequence())
+  const args = {
+    scope,
+    segments: [{ type: 'speech', text: '收到。' }],
+    ...(['private', 'direct'].includes(scope) && { addresseeIds: ['other'] }),
+  }
+  const result = settle(call, { id: 'reply', name: 'express', arguments: args }, 'express')
+  if (scope === 'scene_public') expect(result).toEqual([{ id: 'reply', name: 'express', args }])
+  else expect(result).toBeUndefined()
+})
+
+it.each(['private arguments', 'activity'] as const)(
+  'does not retain accepted plain interact calls across wakes with %s',
+  scenario => {
+    const activity = scenario === 'activity'
+    const row = offer(search, undefined, 'desk', 'interaction')
+    const call = prepareToolCall(
+      request(
+        [activity ? { ...row, argumentSchema: { type: 'object', properties: { area: { const: 'desk' } } } } : row],
+        activity ? { activity: { id: 'game', revision: 1 } } : {},
+      ),
+      new ChoiceSequence(),
+    )
+    const tool = invoke('interact', 1, 'chosen', activity ? {} : { note: 'PRIVATE_AUTHOR_TEXT' })
+    expect(settle(call, tool, 'world_action')).toBeUndefined()
+  },
+)
+
+it('lists automatic names only in the current menu and scopes identical bindings to the activity revision', () => {
+  const sequence = new ChoiceSequence()
+  const options = { frozen: true, numbered: false, cachedQueries: [map] }
+  const step = (revision: number, rows: WorldJsonObject[]) =>
+    prepareToolCall(request(rows, { activity: { id: 'club', revision } }), sequence, options)
+  const row = offer(search, 'look_here', 'desk', 'auto')
+  const first = step(1, [row])
+  const next = step(2, [row])
+  const withdrawn = step(3, [])
+  expect(first.tools).toEqual(withdrawn.tools)
+  expect(first.rendered!.input.context.actionRules).toMatchObject([
+    { operationName: 'look_here', operationDescription: '调查可见区域' },
+  ])
+  expect(JSON.stringify(first.tools)).not.toContain('look_here')
+  expect(JSON.stringify(withdrawn.messages)).not.toMatch(/look_here|调查可见区域/)
+  expect(proposal(first, invoke('interact', 1))[0]).toMatchObject({ parameters: { arguments: { area: 'desk' } } })
+  expect(() => proposal(next, invoke('interact', 1))).toThrow()
+  expect(() => proposal(next, invoke('look_here', 2))).toThrow()
+  expect(proposal(next, invoke('interact', 2))[0]).toMatchObject({ parameters: { arguments: { area: 'desk' } } })
+  expect(() => proposal(withdrawn, invoke('interact', 2))).toThrow()
+  const collision = step(4, [offer(search, 'read_map')])
+  expect(collision.tools).toEqual(withdrawn.tools)
+  expect(() => proposal(collision, invoke('read_map', 3))).toThrow()
+  expect(proposal(collision, invoke('interact', 3))).toHaveLength(1)
+})
+
+it('never promotes a custom query declaration into an activity or a later grant', () => {
+  const sequence = new ChoiceSequence()
+  const options = { frozen: true, numbered: false, cachedQueries: [map] }
+  const custom = { ...map, name: 'read_log', description: 'CUSTOM_QUERY_DETAIL' }
+  const before = prepareToolCall(request([], { turnQueries: [map, custom] }), sequence, options)
+  expect(names(before)).toContain(custom.name)
+  expect(proposal(before, { id: 'live', name: custom.name, arguments: {} })).toMatchObject([
+    { kind: 'query', tool: custom.name },
+  ])
+  const single = prepareToolCall(
+    request([], { turnQueries: [map, custom], activity: { id: 'club', revision: 1 } }),
+    sequence,
+    options,
+  )
+  const after = prepareToolCall(request([]), sequence, options)
+  const withdrawn = prepareToolCall(request([], { turnQueries: [] }), sequence, options)
+  expect(withdrawn.tools).toEqual(after.tools)
+  expect(withdrawn.catalog!.entries.some(entry => entry.kind === 'query')).toBe(false)
+  expect(() => proposal(withdrawn, { id: 'unavailable', name: map.name, arguments: {} })).toThrow()
+  for (const call of [single, after]) {
+    expect(names(call)).toContain(map.name)
+    expect(JSON.stringify([call.tools, call.messages])).not.toMatch(/read_log|CUSTOM_QUERY_DETAIL/)
+    expect(() => proposal(call, { id: 'old', name: custom.name, arguments: {} })).toThrow()
+  }
+  expect(proposal(after, { id: 'current', name: map.name, arguments: {} })).toMatchObject([
+    { kind: 'query', tool: map.name },
+  ])
+})
+
+it('keeps the cached native declaration independent of the currently allowed activity operations', () => {
+  const sequence = new ChoiceSequence()
+  const options = { frozen: true, numbered: false, cachedQueries: [map] }
+  const ordinary = prepareToolCall(request([]), sequence, options)
+  function step(id: string, revision: number, allowed = true) {
+    const activity = { id, revision }
+    const row = {
+      definitionRef: { id: 'activity:guess', version: 1 },
+      bindingId: id,
+      targetRef: { kind: 'character', id: 'actor' },
+      label: '猜数字',
+      arguments: { activityId: id, revision },
+      argumentSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['activityId', 'revision', 'value'],
+        properties: {
+          activityId: { type: 'string', const: id },
+          revision: { type: 'integer', const: revision },
+          value: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+      },
+    }
+    return prepareToolCall(
+      request(allowed ? [row] : [], {
+        activity,
+        expressionPolicy: { speech: allowed ? 'choices' : 'none', speechChoices: ['已选好'], narration: false },
+      }),
+      sequence,
+      options,
+    )
+  }
+  const first = step('one', 1)
+  const second = step('one', 2)
+  const paused = step('child', 1, false)
+  const resumed = step('one', 3)
+  for (const call of [first, second, paused, resumed, prepareToolCall(request([]), sequence, options)]) {
+    expect(call.tools).toEqual(ordinary.tools)
+    expect(call.messages[0]).toEqual(ordinary.messages[0])
+    expect(JSON.stringify(call.tools)).not.toMatch(/revision|activityId|已选好/)
+  }
+  const guess = (choice: number, value = 8) => invoke('interact', choice, 'a', { value })
+  expect(proposal(first, guess(1))[0]).toMatchObject({
+    parameters: { arguments: { activityId: 'one', revision: 1, value: 8 } },
+  })
+  expect(proposal(second, guess(2))[0]).toMatchObject({
+    parameters: { arguments: { activityId: 'one', revision: 2, value: 8 } },
+  })
+  expect(() => proposal(second, guess(1))).toThrow()
+  expect(() => proposal(second, guess(2, 101))).toThrow()
+  expect(() => proposal(second, invoke('interact', 2, 'f', { value: 8, revision: 1 }))).toThrow()
+  expect(() => proposal(second, guess(2), guess(2))).toThrow()
+  expect(() => proposal(resumed, guess(2))).toThrow()
+  expect(() => proposal(paused, guess(2))).toThrow()
+  const say = (text: string) => ({ name: 'express', id: 's', arguments: { segments: [{ type: 'speech', text }] } })
+  expect(() => proposal(first, say('不在候选中'))).toThrow()
+  expect(() => proposal(paused, say('已选好'))).toThrow()
+  expect(() => proposal(first, say('已选好'), guess(1))).toThrow()
+  expect(proposal(first, say('已选好'))).toHaveLength(1)
+  expect(JSON.stringify(first.rendered!.input.context.affordances)).not.toMatch(/activityId|revision/)
+  for (const [name, args] of [
+    ['read_map', {}],
+    ['retire_habit', { habitId: 'live' }],
+    ['move', { locationId: 'room' }],
+  ] as const)
+    expect(() => proposal(first, { name, id: 'blocked', arguments: args })).toThrow()
+})
+
 it('uses a single native activity decision, with no extra writes, habits or queries', () => {
   const activity = { id: 'club', revision: 3 }
-  const row = { ...offer(search, 'study'), activityBinding: { key: 'club', id: 'record', mode: 'bind' } }
-  const call = prepareToolCall(request([row], { activity }))
+  const row = {
+    ...offer(search, 'study', 'desk', 'auto'),
+    activityBinding: { key: 'club', id: 'record', mode: 'bind' },
+  }
+  const call = prepareToolCall(request([row], { activity }), undefined, { cachedQueries: [map] })
   expect(call.catalog?.singleDecision).toBe(true)
   expect(names(call)).not.toContain('study')
   expect(names(call)).toContain('read_map')
@@ -298,7 +540,7 @@ it.each([
     signal,
   )
   const row = {
-    ...offer(search, 'study'),
+    ...offer(search, 'study', 'desk', active ? 'auto' : 'native'),
     sourceBinding: 'private-source',
     activityBinding: { id: 'private-activity' },
   }

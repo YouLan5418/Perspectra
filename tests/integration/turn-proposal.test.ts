@@ -29,6 +29,7 @@ async function setup(
   model?: string,
   frozen = false,
   automatic = false,
+  cachedQueries?: (typeof recall)[],
 ) {
   const raw: string[] = []
   const server = await startFakeProvider(protocol, (call, body) => {
@@ -43,6 +44,7 @@ async function setup(
   const channel = officialLlmProvider({
     models: { default: { decision: mode ? { ...target, toolProtocolMode: mode } : target }, characters: {} },
     inspector,
+    ...(cachedQueries && { cachedQueries }),
     ...(frozen
       ? {
           epoch: {
@@ -567,11 +569,15 @@ const recall = { name: 'recall_observations', description: '查阅经历', schem
 function activityStep(revision: number, expressionPolicy: WorldJsonObject = fixedDialogue) {
   const common = {
     cognition: { asOfWorldSeq: 1 },
-    turnQueries: [recall],
     knowledge: { entries: [{ documentId: 'file', content: '这份资料始终可见。' }] },
     mindPolicies: { activeHabits: [{ habitId: 'read' }] },
   }
-  if (!revision) return { ...common, affordances: [{ actionType: 'move', destinations: [{ locationId: 'hall' }] }] }
+  if (!revision)
+    return {
+      ...common,
+      turnQueries: [recall],
+      affordances: [{ actionType: 'move', destinations: [{ locationId: 'hall' }] }],
+    }
   const operation = (id: string, withText: boolean) => ({
     label: id,
     targetRef: { kind: 'character', id: 'npc' },
@@ -588,7 +594,7 @@ function activityStep(revision: number, expressionPolicy: WorldJsonObject = fixe
         ...(withText && { text: { type: 'string', minLength: 1 } }),
       },
     },
-    ...(withText && { toolProjection: { presentation: 'native', name: 'write_note' } }),
+    ...(withText && { toolProjection: { presentation: 'auto', name: 'write_note' } }),
   })
   return {
     ...common,
@@ -615,6 +621,7 @@ it.each([
       mode === 'batch_single' ? 'gemini-3.8-flash' : undefined,
       frozen,
       frozen,
+      [recall],
     )
     for (const step of [
       activityStep(0),
@@ -655,6 +662,7 @@ it.each(['native_multi', 'batch_single'] as const)(
       prepareToolCall({ context: activityStep(n), continuation: false, toolProtocolMode: mode }, menu, {
         frozen: true,
         numbered: false,
+        cachedQueries: [recall],
       })
     const first = window(0),
       active = window(1),
@@ -701,6 +709,7 @@ it.each(['native_multi', 'batch_single'] as const)(
       prepareToolCall(
         { context: activityStep(1, policy), continuation: false, toolProtocolMode: mode },
         new ChoiceSequence(),
+        { cachedQueries: [recall] },
       )
     const call = prepare(fixedDialogue)
     expect
@@ -763,6 +772,37 @@ it.each(['native_multi', 'batch_single'] as const)(
     })
     expect(f.spent()).toBe(2)
     expect(f.calls[1]!.userText).toContain('对白')
+    expect(f.calls[1]!.body.tools).toEqual(f.calls[0]!.body.tools)
+  },
+)
+
+it.each([
+  ['move', { locationId: 'hall' }, '禁止移动'],
+  ['retire_habit', { habitId: 'read' }, '停用习惯'],
+  ['recall_observations', {}, '不可查询'],
+] as const)('rejects an advertised but unavailable %s without retrying the activity', async (name, args, issue) => {
+  const f = await setup('openai', 'native_multi', () => ({ calls: [{ name, args }] }), undefined, true, true, [recall])
+  await expect(f.decide(false, activityStep(1))).rejects.toThrow(issue)
+  expect(f.spent()).toBe(1)
+  expect(f.calls[0]!.body.tools).toContainEqual(
+    expect.objectContaining({ function: expect.objectContaining({ name }) }),
+  )
+})
+
+it.each(['native_multi', 'batch_single'] as const)(
+  'repairs a single forbidden expression on %s without granting express',
+  async mode => {
+    let attempts = 0
+    const f = await setup('openai', mode, () => {
+      if (attempts++) return mode === 'native_multi' ? { text: 'abstain' } : { tool: { abstain: true } }
+      return mode === 'native_multi' ? { calls: [{ name: 'express', args: expression }] } : { tool: { ops: [express] } }
+    })
+    expect(await f.decide(false, activityStep(1, { speech: 'none', narration: false }))).toEqual({
+      abstain: true,
+      ops: [],
+    })
+    expect(f.spent()).toBe(2)
+    expect(f.calls[1]!.userText).toContain('本步禁止表达，请勿调用 express。')
     expect(f.calls[1]!.body.tools).toEqual(f.calls[0]!.body.tools)
   },
 )
@@ -991,6 +1031,7 @@ it.each([
   },
 )
 
+const roomMove = { affordances: [{ actionType: 'move', destinations: [{ locationId: 'room' }] }] }
 it('repairs a premature endTurn before any operation and preserves a valid choice', async () => {
   let first = true
   const f = await setup('openai', 'native_multi', () => {
@@ -999,7 +1040,7 @@ it('repairs a premature endTurn before any operation and preserves a valid choic
     first = false
     return { calls: [...calls, { name: 'move', args: { locationId: 'room' } }] }
   })
-  expect(await f.decide()).toMatchObject({ ops: [{ kind: 'express', endTurn: true }] })
+  expect(await f.decide(false, roomMove)).toMatchObject({ ops: [{ kind: 'express', endTurn: true }] })
   expect(f.calls).toHaveLength(2)
   expect(JSON.stringify(f.calls[1]!.body.messages)).toContain('最后一项')
 })
@@ -1019,7 +1060,7 @@ it.each(['openai', 'openai-responses', 'anthropic', 'google'] as const)(
         ],
       }
     })
-    const proposal = await f.decide()
+    const proposal = await f.decide(false, roomMove)
     expect(proposal).toMatchObject({
       abstain: false,
       ops: [

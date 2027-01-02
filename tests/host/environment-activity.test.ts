@@ -38,10 +38,10 @@ async function passBook(
 
   const settle = vi.fn<ScriptedReply['settle']>()
   const dispatch = vi.fn<ScriptedPeer>(async ({ prepared, authorized }) => {
-    const choiceFor = (id: string) =>
+    const choiceFor = (id: string, tool = 'interact') =>
       Number(
         Object.entries(prepared.catalog?.bindings ?? {}).find(
-          ([, row]) => row.tool === 'interact' && (row.parameters.definitionRef as WorldJsonObject).id === id,
+          ([, row]) => row.tool === tool && (row.parameters.definitionRef as WorldJsonObject).id === id,
         )?.[0],
       )
     if (protocol) {
@@ -88,9 +88,9 @@ async function passBook(
         }
       return { calls, settle }
     }
-    const choice = choiceFor('investigation:search')
+    const choice = choiceFor('investigation:search', 'search_room')
     if (!Number.isSafeInteger(choice)) return { calls: [], settle }
-    const search = { id: 'record', name: 'interact', arguments: { choice } }
+    const search = { id: 'record', name: 'search_room', arguments: { choice } }
     return { raw: { toolCalls: mode === 'multiple' ? [search, { ...search, id: 'again' }] : [search] }, settle }
   })
   const onFormatFailure = vi.fn()
@@ -161,6 +161,7 @@ it('attributes the activity script publication and its transaction without dispa
 it('links one native activity call to operation zero and its committed record', async () => {
   const { dispatch, settle, intents, outcomes, decisions, events } = await passBook('search')
   const first = dispatch.mock.calls[0]![0]
+  expect(first.tools.map(t => t.name)).toContain('search_room')
   expect(first).toMatchObject({
     actorId,
     protocol: 'native_multi',

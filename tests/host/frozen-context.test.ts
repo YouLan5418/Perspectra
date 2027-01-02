@@ -149,15 +149,21 @@ async function budgetFixture(triggerTokens = 8500) {
     expect(actual).not.toMatch(/providerWindow|currentWindow/)
     return { messages: last.body.messages as unknown[], segments, actual, last }
   }
-  return { wake, dataDirectory, host, builds: () => builds }
+  return { wake, dataDirectory, host, triggerTokens, builds: () => builds }
 }
 
 it('rebases replay-only pressure on the actual Core budget and resumes on the next NPC wake', async () => {
-  const { wake, builds } = await budgetFixture()
+  const { wake, builds, triggerTokens } = await budgetFixture()
   const first = await wake()
   let previous = await wake()
   expect(previous.segments.wireAppended).toBe(true)
-  for (let i = 0; i < 64 && previous.segments.wireAppended; i++) previous = await wake()
+  // A smaller opening prompt fits more exchanges. Bound the loop by the measured
+  // cost of a repeated silence, allowing for the token estimator's rounding.
+  const growth = previous.segments.requestTokens - first.segments.requestTokens
+  expect(growth).toBeGreaterThan(1)
+  const limit = Math.ceil((triggerTokens - previous.segments.requestTokens) / (growth - 1))
+  for (let i = 0; i < limit && previous.segments.wireAppended; i++) previous = await wake()
+  expect(previous.segments.wireAppended).toBeUndefined()
   expect(previous.segments.rotation).toBe('append')
   expect(previous.messages).toHaveLength(first.messages.length)
   const next = await wake()

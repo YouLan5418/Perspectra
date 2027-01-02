@@ -103,12 +103,13 @@ export function dialogueHistory(
   if (messages[index]?.role !== 'user' || messages.some((m, i) => i !== index && m.role !== 'system')) return
   const { context, ...stage } = request
   const { stimulus, history: _history, ...fixed } = context
+  const activity = objectValue(fixed.activity)
   if (
     stage.continuation ||
     stage.afterPublication ||
     stage.result ||
     stage.toolProtocolMode !== 'native_multi' ||
-    fixed.activity ||
+    (fixed.activity !== undefined && (turn || !textValue(activity?.id) || !Number.isSafeInteger(activity?.revision))) ||
     fixed.operationReceipts
   )
     return
@@ -129,7 +130,7 @@ export function dialogueHistory(
       (Array.isArray(fixed.memories) && fixed.memories.length)
     )
       return
-  } else if (stage.expressionOnly || stage.canPerform === false || !fixed.scene) return
+  } else if (!fixed.scene || (!activity && (stage.expressionOnly || stage.canPerform === false))) return
 
   // The earlier authorized history must be an exact prefix. Everything else, including presets
   // after the user block, must still be granted and byte-identical on this turn.
@@ -139,6 +140,7 @@ export function dialogueHistory(
   const { locationId, scene, ...rest } = fixed
   const publicPosition =
     !turn &&
+    !activity &&
     typeof locationId === 'string' &&
     objectValue(scene)?.locationId === locationId &&
     Array.isArray(fixed.affordances) &&

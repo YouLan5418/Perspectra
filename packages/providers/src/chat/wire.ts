@@ -40,7 +40,7 @@ const labels = new Map(
     actionRules: '交互规则',
     autonomy: '自主活动',
     expressions: '表情',
-    turnQueries: '通用查询（使用以本步许可为准）',
+    turnQueries: '可用查询',
     cognition: '主观认知',
     claims: '看法',
     goals: '目标',
@@ -75,8 +75,8 @@ const labels = new Map(
     toolProtocolMode: '调用方式',
   }),
 )
-const reference = ['knowledge', 'knownStatusNote', 'communicationInstruction', 'autonomy', 'expressions', 'turnQueries']
-const current = [
+const reference = ['knowledge', 'knownStatusNote', 'communicationInstruction', 'autonomy', 'expressions']
+export const sceneFields = [
   'cognition',
   'claims',
   'goals',
@@ -88,8 +88,13 @@ const current = [
   'statusChanges',
   'items',
   'scene',
+]
+const current = [
   'activity',
   'expressionPolicy',
+  // A grant can change on every decision, even when the tool declarations do not.
+  // Keep it after the authorized history delta, never in the reference prefix.
+  'turnQueries',
   'actionRules',
   'affordances',
   'actionExplanations',
@@ -140,6 +145,7 @@ export function renderRequest(
   notes: [number, string][] = [],
   appendOnly = false,
   baselineRows?: number,
+  unchangedScene = false,
 ) {
   const { context, ...stage } = input
   const sections: RequestSection[] = []
@@ -175,6 +181,9 @@ export function renderRequest(
           content += plain((inner.eventNotice ?? inner.text)!)
         else content += JSON.stringify(event)
       }
+    } else if (name === 'turnQueries' && stage.toolProtocolMode === 'native_multi' && Array.isArray(value)) {
+      // The native tools already carry the descriptions and parameter schemas.
+      content += value.map(query => text(object(query)?.name) ?? plain(query)).join('、') || '无'
     } else if (name !== 'history' || !Array.isArray(value)) content += body ?? describe(name, value)
     sections.push({ name: delta ? 'historyDelta' : name, start, end: content.length })
   }
@@ -199,7 +208,9 @@ export function renderRequest(
   if (gameplay) field('gameplay', context.gameplay, gameplay.roster)
   boundaries.push(content.length)
   content += '\n【当前处境】'
+  if (unchangedScene) for (const key of sceneFields) field(key)
   if (split) field('history', history.slice(baselineRows), undefined, true)
+  if (!unchangedScene) for (const key of sceneFields) field(key)
   for (const key of current) field(key)
   for (const key of Object.keys(context)) if (key !== 'stimulus') field(key)
   for (const [key, v] of Object.entries(stage)) field(key, v, typeof v === 'boolean' ? (v ? '是' : '否') : undefined)

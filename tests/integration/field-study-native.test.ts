@@ -37,13 +37,23 @@ const begin = {
 }
 async function fixture(
   mode: 'ordinary' | 'study' | 'multiple' | 'unassigned' | 'legacy_single' | 'batch_single',
-  options: { inspectMenu?: boolean; autonomy?: readonly string[]; rename?: string; direct?: boolean } = {},
+  options: {
+    inspectMenu?: boolean
+    autonomy?: readonly string[]
+    rename?: string
+    direct?: boolean
+    auto?: boolean
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'study-native-')),
     pack = join(root, 'pack'),
     dataDirectory = join(root, 'world')
   onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   execFileSync(process.execPath, ['examples/gameplay/build-field-study.mjs', pack])
+  if (options.auto) {
+    const script = join(pack, 'scripts/gameplay.cjs')
+    writeFileSync(script, readFileSync(script, 'utf8').replace("presentation: 'native'", "presentation: 'auto'"))
+  }
   if (options.rename) {
     for (const file of ['worldpack.source.json', 'scripts/gameplay.cjs', 'scripts/activities/field-study.js']) {
       const path = join(pack, file)
@@ -113,7 +123,7 @@ async function fixture(
     }
     if (options.inspectMenu || selected || !choice) return { text: 'abstain' }
     selected++
-    const operation = { name: context.activity ? 'interact' : 'search_room', args: options.direct ? {} : { choice } }
+    const operation = { name: options.auto ? 'interact' : 'search_room', args: options.direct ? {} : { choice } }
     return { calls: mode === 'multiple' ? [operation, operation] : [operation] }
   })
   onTestFinished(stub.close)
@@ -153,7 +163,11 @@ it.each(['ordinary', 'bound', 'inspect'] as const)(
   'preserves a world operation with an activity namespace during %s',
   async path => {
     const ref = { id: 'activity:inspect', version: 1 }
-    const { runtime, events, calls } = await fixture('study', { rename: ref.id, inspectMenu: path === 'inspect' })
+    const { runtime, events, calls } = await fixture('study', {
+      rename: ref.id,
+      inspectMenu: path === 'inspect',
+      auto: path !== 'ordinary',
+    })
     const view = (characterId: string) => runtime.creatorInspection({ characterId }).character!.operationProjection!
     expect(view(player).candidates?.operations).toContainEqual(ref)
     runtime.requestInspection(true)
@@ -285,7 +299,7 @@ it.each(['allowed', 'unassigned', 'out-of-scope'] as const)(
 it.each(['study', 'unassigned'] as const)(
   'separates grants, scoped offers and actual provider tools for an inspected %s actor',
   async mode => {
-    const { runtime, calls, events } = await fixture(mode, { inspectMenu: true })
+    const { runtime, calls, events } = await fixture(mode, { inspectMenu: true, auto: true })
     function projection(characterId = cheng) {
       return runtime.creatorInspection({ characterId }).character!.operationProjection!
     }
@@ -353,39 +367,53 @@ it.each(['study', 'unassigned'] as const)(
   30000,
 )
 
-it('withdraws a settled activity choice on the newer prefix without changing the wire tools', async () => {
-  const { runtime, calls } = await fixture('study')
-  runtime.requestInspection(true)
-  const start = await runtime.activityAction(begin)
-  const offset = calls.length
-  await runtime.activityAction({
-    ...begin,
-    operation: 'pass-book',
-    activityId: String(start.activity!.id),
-    revision: Number(start.activity!.revision),
-    requestId: 'inspect-two-calls',
-  })
-  const requests = runtime.requestInspection().requests.filter(r => r.characterId === cheng)
-  const detail = runtime.creatorInspection({ characterId: cheng }).character!.operationProjection!
-  expect(calls.slice(offset).map(toolNames)).toEqual([activityTools, activityTools])
-  expect(calls[offset]!.body.tools).toEqual(calls[offset + 1]!.body.tools)
-  expect(wireContext(calls[offset]!).actionRules).toContainEqual(expect.objectContaining({ definition: search }))
-  expect(wireContext(calls[offset + 1]!).actionRules).toEqual([])
-  expect(requests).toHaveLength(2)
-  expect(requests[0]!.asOfWorldSeq).toBeLessThan(requests[1]!.asOfWorldSeq!)
-  expect(detail.confirmedTools).toMatchObject({
-    recordId: requests[1]!.recordId,
-    mode: 'native_multi',
-    singleDecision: true,
-    tools: activityTools.map(name => ({ name })),
-  })
-  expect(detail.candidates).toMatchObject({ asOfWorldSeq: requests[1]!.asOfWorldSeq, operations: [] })
-}, 30000)
+it.each([true, false])(
+  'withdraws a settled activity choice on the newer prefix (auto=%s)',
+  async auto => {
+    const { runtime, calls } = await fixture('study', { auto })
+    runtime.requestInspection(true)
+    const start = await runtime.activityAction(begin)
+    const offset = calls.length
+    await runtime.activityAction({
+      ...begin,
+      operation: 'pass-book',
+      activityId: String(start.activity!.id),
+      revision: Number(start.activity!.revision),
+      requestId: 'inspect-two-calls',
+    })
+    const requests = runtime.requestInspection().requests.filter(r => r.characterId === cheng)
+    const detail = runtime.creatorInspection({ characterId: cheng }).character!.operationProjection!
+    expect(calls.slice(offset).map(toolNames)).toEqual([
+      auto ? activityTools : [...activityTools, 'search_room'],
+      activityTools,
+    ])
+    if (auto) expect(calls[offset]!.body.tools).toEqual(calls[offset + 1]!.body.tools)
+    expect(wireContext(calls[offset]!).actionRules).toContainEqual(
+      expect.objectContaining({
+        definition: search,
+        ...(auto
+          ? { operationName: 'search_room', operationDescription: '搜查当前房间，消耗一点精力。' }
+          : { tool: 'search_room' }),
+      }),
+    )
+    expect(wireContext(calls[offset + 1]!).actionRules).toEqual([])
+    expect(requests).toHaveLength(2)
+    expect(requests[0]!.asOfWorldSeq).toBeLessThan(requests[1]!.asOfWorldSeq!)
+    expect(detail.confirmedTools).toMatchObject({
+      recordId: requests[1]!.recordId,
+      mode: 'native_multi',
+      singleDecision: true,
+      tools: activityTools.map(name => ({ name })),
+    })
+    expect(detail.candidates).toMatchObject({ asOfWorldSeq: requests[1]!.asOfWorldSeq, operations: [] })
+  },
+  30000,
+)
 
 it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_single'] as const)(
   'projects real activity and world calls through the same operation under %s',
   async mode => {
-    const { runtime, events, calls, selected } = await fixture(mode)
+    const { runtime, events, calls, selected } = await fixture(mode, { auto: mode === 'study' || mode === 'multiple' })
     const ordinary = mode === 'ordinary'
     const start = ordinary ? undefined : await runtime.activityAction(begin)
     const before = events().length,

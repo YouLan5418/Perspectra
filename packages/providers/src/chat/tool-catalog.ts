@@ -46,7 +46,11 @@ function immutable<T>(value: T): T {
   return value
 }
 type Alias = Pick<ToolSpec, 'name' | 'description'>
-type Projection = (definition: WorldJsonValue | undefined, bindingId: WorldJsonValue | undefined) => Alias | undefined
+type ProjectedAlias = Alias & { menuOnly?: boolean }
+type Projection = (
+  definition: WorldJsonValue | undefined,
+  bindingId: WorldJsonValue | undefined,
+) => ProjectedAlias | undefined
 const reserved = turnToolDeclarations().map(tool => tool.name)
 
 function refKey(definition: WorldJsonValue | undefined, bindingId: WorldJsonValue | undefined) {
@@ -57,10 +61,15 @@ function refKey(definition: WorldJsonValue | undefined, bindingId: WorldJsonValu
 }
 
 // Resolve collisions before numbering. No first-wins dependence on the order of the visible targets.
-function operationTools(context: WorldJsonObject): Projection | undefined {
-  const aliases = new Map<string, Alias>()
+function operationTools(
+  context: WorldJsonObject,
+  reservedQueries: readonly ToolSpec[],
+  staticMenu: boolean,
+): Projection | undefined {
+  const aliases = new Map<string, ProjectedAlias>()
   const owners = new Map<string, string>()
   const blocked = new Set(reserved)
+  for (const query of reservedQueries) blocked.add(query.name)
   for (const query of Array.isArray(context.turnQueries) ? context.turnQueries : []) {
     const name = textValue(objectValue(query)?.name)
     if (name) blocked.add(name)
@@ -85,14 +94,20 @@ function operationTools(context: WorldJsonObject): Projection | undefined {
         blocked.add(name)
       }
       owners.set(name, key)
-      aliases.set(key, { name, description: textValue(hint.description) ?? '按当前规则执行对应交互。' })
+      aliases.set(key, {
+        name,
+        description: textValue(hint.description) ?? '按当前规则执行对应交互。',
+        // In automatic presentation the name belongs to this menu. Respect
+        // an author's explicit request for a real native function.
+        ...(staticMenu && hint.presentation === 'auto' && { menuOnly: true }),
+      })
     }
   }
   for (const [key, alias] of aliases) if (blocked.has(alias.name)) aliases.delete(key)
   return aliases.size ? (definition, bindingId) => aliases.get(refKey(definition, bindingId)) : undefined
 }
 
-// Bind only required constants. Suggested values (notably empty message text) are not defaults.
+// Bind supplied constants, including optional fields. Suggested values (notably empty message text) are not defaults.
 // Preserve compound author constraints verbatim and let the original schema validate the expanded call.
 function actionArguments(option: WorldJsonObject, target: WorldJsonValue) {
   const args = objectValue(option.arguments) ?? {}
@@ -203,7 +218,8 @@ export class ChoiceSequence {
           const target = objectValue(targetRef)!
           const { fixed, rule, preset } = actionArguments(row, target.id!)
           const schema = objectValue(_schema)
-          const alias = project?.(definitionRef, bindingId)
+          const hint = project?.(definitionRef, bindingId)
+          const alias = hint?.menuOnly ? undefined : hint
           const choice = choose(
             {
               actionType: 'interact',
@@ -229,6 +245,7 @@ export class ChoiceSequence {
             targetKind: target.kind!,
             ...metadata,
             ...rule,
+            ...(hint?.menuOnly && { operationName: hint.name, operationDescription: hint.description }),
             ...(tool ? { tool } : {}),
           }
           const key = JSON.stringify(description)
@@ -253,7 +270,7 @@ export class ChoiceSequence {
         }
       } else groups.push(offer)
     }
-    if (canPerform) this.#last = current
+    if (canPerform || activity) this.#last = current
     // Even far from the full list, keep every choice visible near the current stimulus.
     const index = groups.flatMap(group => {
       const entries = group.destinations ?? group.options
@@ -283,24 +300,31 @@ export function equalBounds(value: WorldJsonValue): WorldJsonValue {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, equalBounds(item as WorldJsonValue)]))
 }
 
-export type CatalogOptions = { frozen?: boolean; strict?: boolean; numbered?: boolean }
+export type CatalogOptions = {
+  frozen?: boolean
+  strict?: boolean
+  numbered?: boolean
+  /** Public built-in declarations only. These never grant access to a query. */
+  cachedQueries?: readonly ToolSpec[]
+}
 export function prepareCatalog(
   request: TurnRequest,
   sequence?: ChoiceSequence,
-  { frozen = false, strict = false, numbered = !!sequence }: CatalogOptions = {},
+  { frozen = false, strict = false, numbered = !!sequence, cachedQueries }: CatalogOptions = {},
 ) {
   const canPerform = request.canPerform ?? !request.continuation
   const singleDecision = request.context.activity !== undefined
   const native = !strict && request.toolProtocolMode === 'native_multi'
   const multi = native || (!strict && request.toolProtocolMode === 'batch_single')
-  const project = native && canPerform && !singleDecision ? operationTools(request.context) : undefined
+  const project =
+    native && canPerform ? operationTools(request.context, cachedQueries ?? [], frozen || singleDecision) : undefined
   const offers = request.context.affordances
   const interactions = Array.isArray(offers) && offers.some(group => objectValue(group)?.actionType === 'interact')
   const compact =
     numbered || project || (multi && (singleDecision || frozen || (sequence && interactions)))
       ? (sequence ?? new ChoiceSequence()).number(request.context, canPerform, project)
       : undefined
-  const named = !!project
+  const named = !!compact?.aliases.size
   const bindings = compact?.actions
   const habits = objectValue(request.context.mindPolicies)?.activeHabits
   const hasHabits = Array.isArray(habits) && habits.length > 0
@@ -309,11 +333,14 @@ export function prepareCatalog(
   if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 16000)
     throw new TypeError('invalid publication character limit')
   const expressionPolicy = objectValue(request.context.expressionPolicy)
-  const expression = multi ? undefined : expressionPolicy
-  const fixedSpeech = expression?.speech === 'choices'
-  const choices = Array.isArray(expression?.speechChoices) ? expression.speechChoices : []
-  const speechAllowed = expression?.speech !== 'none' && (!fixedSpeech || choices.length > 0)
-  const narrationAllowed = expression?.narration !== false
+  const choices = Array.isArray(expressionPolicy?.speechChoices) ? expressionPolicy.speechChoices : []
+  const canSpeak = expressionPolicy?.speech !== 'none' && (expressionPolicy?.speech !== 'choices' || choices.length > 0)
+  const canNarrate = expressionPolicy?.narration !== false
+  // Multi-tool schemas stay public. The Host checks segment-level policy after
+  // decoding, so it can explain and repair a single invalid expression.
+  const fixedSpeech = !multi && expressionPolicy?.speech === 'choices'
+  const speechAllowed = multi || canSpeak
+  const narrationAllowed = multi || canNarrate
   // The pack's stage declares this character's expressions; without any, nothing about them is shown or asked.
   const expressions = Array.isArray(request.context.expressions)
     ? request.context.expressions.filter((name): name is string => typeof name === 'string')
@@ -324,6 +351,13 @@ export function prepareCatalog(
   const entries: Entry[] = [
     { kind: 'abstain', ...abstainDeclaration, schema: { type: 'object', properties: {}, additionalProperties: false } },
   ]
+  // The wire may advertise built-ins across turns. Only the current grant is
+  // accepted by the decoder, including when a batch uses the same declarations.
+  const declarations: Entry[] = []
+  function offer(entry: Entry, allowed: boolean, declare = true) {
+    if (allowed) entries.push(entry)
+    if (declare) declarations.push(entry)
+  }
   const express: WorldJsonObject | undefined =
     speechAllowed || narrationAllowed
       ? {
@@ -394,7 +428,11 @@ export function prepareCatalog(
           ],
         }
       : undefined
-  if (express) entries.push({ kind: 'express', name: 'express', description: actionTools.express, schema: express })
+  if (express)
+    offer(
+      { kind: 'express', name: 'express', description: actionTools.express, schema: express },
+      canSpeak || canNarrate,
+    )
   const locationId = { type: 'string', description: '当前可达目的地的目标ID。' }
   // A move-only window can retain its locationId presentation without switching
   // the interaction declaration back to a full reference envelope.
@@ -446,7 +484,7 @@ export function prepareCatalog(
   if (canPerform && !compact)
     for (const { actionType, parameters, byReference: offered } of operationSchemas(request.context.affordances)) {
       if (
-        singleDecision &&
+        (singleDecision || multi) &&
         actionType === 'move' &&
         !(request.context.affordances as WorldJsonObject[] | undefined)?.some(a => a.actionType === 'move')
       )
@@ -470,52 +508,61 @@ export function prepareCatalog(
       properties: Object.fromEntries(keys.map(k => [k, k === 'locationId' ? locationId : fields[k]!])),
     }
     if (bindings && offeredActions.some(b => b.actionType === actionType)) actions[actionType] = schema
-    if (multi || !singleDecision || actions[actionType])
-      entries.push({ kind: 'world_action', actionType, name: actionType, description: actionTools[actionType], schema })
+    const allowed = bindings ? offeredActions.some(b => b.tool === actionType) : !!actions[actionType]
+    offer({ kind: 'world_action', actionType, name: actionType, description: actionTools[actionType], schema }, allowed)
   }
   if (multi ? frozen || hasHabits : canRetire || (frozen && !singleDecision))
-    entries.push({
-      kind: 'mind_op',
-      name: 'retire_habit',
-      description: actionTools.retire_habit,
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['habitId'],
-        properties: {
-          habitId: {
-            type: 'string',
-            minLength: 1,
-            description: '要停用的当前习惯的 habitId。',
-          },
-          expectedVersion: {
-            type: 'integer',
-            minimum: 1,
-            description: '可填当前习惯的版本号。',
-          },
-          reason: {
-            type: 'string',
-            minLength: 1,
-            maxLength: 240,
-            description: '可填自己停用习惯的私下理由。',
+    offer(
+      {
+        kind: 'mind_op',
+        name: 'retire_habit',
+        description: actionTools.retire_habit,
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['habitId'],
+          properties: {
+            habitId: {
+              type: 'string',
+              minLength: 1,
+              description: '要停用的当前习惯的 habitId。',
+            },
+            expectedVersion: {
+              type: 'integer',
+              minimum: 1,
+              description: '可填当前习惯的版本号。',
+            },
+            reason: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 240,
+              description: '可填自己停用习惯的私下理由。',
+            },
           },
         },
       },
-    })
-  if (multi || !singleDecision)
+      canRetire,
+    )
+  if (multi)
+    for (const { name, description, schema } of cachedQueries ?? [])
+      offer({ kind: 'query', name, description, schema }, false)
+  if (!singleDecision)
     for (const { name, description, schema } of (request.context.turnQueries ?? []) as ToolSpec[])
-      entries.push({ kind: 'query', name, description, schema })
+      offer({ kind: 'query', name, description, schema }, true, !cachedQueries?.some(query => query.name === name))
   for (const name of [...visible.keys()].sort()) {
-    entries.push({
-      kind: 'world_action',
-      actionType: 'interact',
-      ...visible.get(name)!,
-      schema: {
-        ...actions.interact!,
-        required: [],
-        description: '有多个候选或目标非当前地点时必填 choice；仅单个当前地点候选时可省略。',
+    offer(
+      {
+        kind: 'world_action',
+        actionType: 'interact',
+        ...visible.get(name)!,
+        schema: {
+          ...actions.interact!,
+          required: [],
+          description: '有多个候选或目标非当前地点时必填 choice；仅单个当前地点候选时可省略。',
+        },
       },
-    })
+      true,
+    )
   }
   let before: WorldJsonObject | undefined
   if (request.canExpressBeforeAction && !singleDecision && express) {
@@ -538,6 +585,7 @@ export function prepareCatalog(
   )
   return {
     catalog,
+    declarations,
     context: compact?.context ?? request.context,
     maximum,
     expressions,

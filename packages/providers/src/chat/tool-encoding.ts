@@ -44,7 +44,12 @@ export function legacyBranch(
   }
 }
 
-export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boolean): WorldJsonObject {
+export function singleSchema(
+  catalog: ToolCatalog,
+  strict: boolean,
+  batch: boolean,
+  declarations: ToolCatalog['entries'],
+): WorldJsonObject {
   if (strict)
     return {
       type: 'object',
@@ -56,9 +61,9 @@ export function singleSchema(catalog: ToolCatalog, strict: boolean, batch: boole
       ].filter((b): b is WorldJsonObject => !!b),
     }
   const { before: beforeSchema, bindings: compact, parameters } = catalog
-  const publish = catalog.entries.find(e => e.kind === 'express')?.schema
-  const retire = catalog.entries.find(e => e.kind === 'mind_op')?.schema
-  const queries = catalog.entries.filter(e => e.kind === 'query')
+  const publish = declarations.find(e => e.kind === 'express')?.schema
+  const retire = declarations.find(e => e.kind === 'mind_op')?.schema
+  const queries = declarations.filter(e => e.kind === 'query')
   const common: WorldJsonObject = {
     ...objectValue(publish?.properties),
     ...objectValue(retire?.properties),

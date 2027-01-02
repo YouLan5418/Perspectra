@@ -47,7 +47,7 @@ Each round flows through action proposal, rule adjudication, location-scoped del
 >
 > Short real-model playtests have covered daily cohabitation, dinner parties, Who Is the Undercover, Werewolf, date invitations, and multi-character item contests; long-run stability is not yet verified. Because each character calls the model separately, each round issues multiple requests—latency (often 5–47 seconds per round in earlier runs) and token usage are noticeably higher than single-turn chat generation, and live models may still occasionally produce formatting errors, ungrounded claims, or announce actions without executing them. For earlier small-sample validation records, see the [historical status snapshot (2026-10)](docs/archive/snapshots/PROJECT-STATE.en.md).
 
-[Frozen context](docs/current/creator-debug-api.md#角色心智) appends authorized observations and list entries such as forum posts and separates action rules from current targets. The default path preserves movement and interaction arguments. Hosts built from source can opt into a compact menu with numbered choices. When the host allows further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
+[Frozen context](docs/current/creator-debug-api.md#角色心智) appends authorized observations and list entries such as forum posts for each character. Native Chat uses location IDs for movement and current choice numbers for interactions by default. An explicit numbered menu also uses numbers for movement. Public tool definitions stay stable across activity transitions. The host checks each call against the current permissions and choices. Each activity step accepts one expression, one action or silence. In ordinary turns that allow further action after speech, characters can also choose to end their turn as they speak. Compare the first request, subsequent requests and total uncached input across a session.
 
 ## External program integration & runtime extensibility (experimental)
 
@@ -116,7 +116,7 @@ Developers can use [plugin declarations](docs/current/guides/registry-authoring.
 
 In the [campus fair example](docs/current/guides/shared-state.md) (Chinese), one opening sign controls ordinary actions, activity choices and opportunities for characters who saw it change. Check the references before renaming a state.
 
-Define a search once, grant it to a specific character and let an activity record successful searches. Free exploration can offer a named tool. During an activity, native interactions use `interact` with a choice from the current step. The [field study guide](docs/current/guides/unified-operations.md) includes a runnable example, role assignments and a way to inspect the tools sent to the model.
+Define a search once, grant it to a specific character and let an activity record successful searches. An explicit `native` operation can appear as a named tool in exploration and activities while permission lasts. With frozen context, `auto` operations use `interact` and the current choice number. The [field study guide](docs/current/guides/unified-operations.md) includes a runnable example, role assignments and a way to inspect the tools sent to the model.
 
 External assistants can run `worldpack editor assistant-capabilities <source-directory> --query <keyword>` and optionally restrict the search with `--activity <key>`. This read-only command returns compact JSON without starting a model.
 

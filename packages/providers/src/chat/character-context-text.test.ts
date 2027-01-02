@@ -274,7 +274,6 @@ it('puts only the unchanging profile before the growing history, everything that
     'publicationCharacters',
     'continuation',
     'canPerform',
-    'canExpressBeforeAction',
     'turnInstructions',
     'stimulus',
   ])

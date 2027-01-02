@@ -3446,6 +3446,12 @@ export class WorldHostCore implements HostRuntime {
         ...this.#options,
         settings: this.#playSettings,
         inspector: this.#inspector,
+        // Only public built-ins may survive a change of grant. Never pass their readers
+        // or a declaration shadowed by a plugin into the static tool list.
+        cachedQueries: [...createCharacterRecallQueries(this.#refreshStore, this.#address)].flatMap(
+          ([name, { description, schema }]) =>
+            this.#options.queries?.has(name) ? [] : [{ name, description, schema }],
+        ),
         ...(this.#epochSettings
           ? {
               epoch: {

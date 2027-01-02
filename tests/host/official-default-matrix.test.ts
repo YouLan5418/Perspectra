@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, matchesGlob } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { HostCapabilities, type CapabilityWorld } from '../../apps/host/src/host-capabilities.ts'
-import type { WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
+import type { WorldHostOptions, WorldHostRuntime } from '../../apps/host/src/runtime/world-runtime.ts'
 import type { CoreRunner } from '../../packages/memory-core/src/node/worker-client.ts'
 import regression from '../../vitest.regression.config.ts'
 import { writeFixture } from '../fixtures/world-source.ts'
@@ -30,6 +30,7 @@ async function world(
   packPath: string,
   answer: Parameters<typeof startFakeProvider>[1],
   capabilities?: HostCapabilities,
+  queries?: WorldHostOptions['queries'],
 ) {
   const dataDirectory = mkdtempSync(join(tmpdir(), 'official-matrix-'))
   onTestFinished(() => rmSync(dataDirectory, { recursive: true, force: true }))
@@ -51,6 +52,7 @@ async function world(
       dataDirectory,
       packPath,
       ...(capabilities ? { capabilities } : {}),
+      ...(queries && { queries }),
       models: { ...models, characters: { [companion]: models.default } },
       memoryCore: true,
       memoryCoreRunners: runners,
@@ -144,6 +146,51 @@ it('uses native recall and expression with shared Core archives, then drops a wi
   expect(JSON.stringify(f.recall.mock.calls)).not.toContain(privateText)
 })
 
+it.each(['read_secret', 'recall_messages'])(
+  'isolates plugin query %s from activity declarations and grants',
+  async name => {
+    const read = vi.fn(async () => ({ value: 0, sourceRefs: [] }))
+    const f = await world(
+      packFixture('cross-scene-activity'),
+      () => ({ text: 'abstain' }),
+      undefined,
+      new Map([[name, { description: 'PLUGIN_QUERY_DETAIL', schema: { type: 'object' }, read }]]),
+    )
+    await f.runtime.submit('开始前打声招呼。')
+    expect(tools(f.calls[0]!)).toContain(name)
+    expect(JSON.stringify(f.calls[0]!.body.tools)).toContain('PLUGIN_QUERY_DETAIL')
+    expect(inputFromWire(f.calls[0]!.body).context.turnQueries).toContainEqual(expect.objectContaining({ name }))
+    const { activity } = await f.runtime.activityAction({
+      activityKey: 'guess',
+      activityId: null,
+      revision: 0,
+      operation: 'start',
+      parameters: {},
+      requestId: 'start',
+    })
+    const offset = f.calls.length
+    await f.runtime.activityAction({
+      activityKey: 'guess',
+      activityId: String(activity!.id),
+      revision: Number(activity!.revision),
+      operation: 'guess',
+      parameters: { value: 20 },
+      requestId: 'guess',
+    })
+    expect(f.calls.length).toBeGreaterThan(offset)
+    for (const call of f.calls.slice(offset)) {
+      const context = inputFromWire(call.body).context
+      expect(context.activity).toBeDefined()
+      expect.soft(context.turnQueries).toBeUndefined()
+      expect.soft(tools(call)).not.toContain(name)
+      expect.soft(JSON.stringify(call.body)).not.toContain('PLUGIN_QUERY_DETAIL')
+      expect(tools(call)).toContain('recall_observations')
+      if (name !== 'recall_messages') expect(tools(call)).toContain('recall_messages')
+    }
+    expect(read).not.toHaveBeenCalled()
+  },
+)
+
 it('keeps the native channel during single-action play and recovers the activity at the committed revision', async () => {
   const f = await world(packFixture('cross-scene-activity'), call => {
     if (!tools(call).includes('interact')) return { text: 'abstain' }
@@ -184,6 +231,8 @@ it('keeps the native channel during single-action play and recovers the activity
       'recall_messages',
     ])
     expect(call.body.tools).toEqual(f.calls[0]!.body.tools)
+    expect(call.body.tool_choice).toEqual(f.calls[0]!.body.tool_choice)
+    expect(inputFromWire(call.body).context.turnQueries).toBeUndefined()
     expect(JSON.stringify(call.body.tools)).not.toMatch(/activityId|revision/u)
     expect(
       inputFromWire(call.body).context.actionRules.some((row: WorldJsonObject) => row.definition === 'activity:pass'),
@@ -196,10 +245,34 @@ it('keeps the native channel during single-action play and recovers the activity
     revision: Number(activity.revision) + 2,
     game: { turn: 'character:player', public: { guesses: 1 } },
   })
+  const next = await f.runtime.activityAction({
+    activityKey: 'guess',
+    activityId: String(activity.id),
+    revision: Number(played.activity!.revision),
+    operation: 'guess',
+    parameters: { value: 50 },
+    requestId: 'guess-again',
+  })
+  expect(next.activity).toMatchObject({ revision: Number(activity.revision) + 4, game: { public: { guesses: 2 } } })
+  expect(
+    f.calls.slice(offset).every(c => JSON.stringify(c.body.tools) === JSON.stringify(f.calls[0]!.body.tools)),
+  ).toBe(true)
   const count = f.calls.length
   await f.reopen()
-  expect((await f.runtime.state()).activity).toEqual(played.activity)
+  expect((await f.runtime.state()).activity).toEqual(next.activity)
   expect(f.calls).toHaveLength(count)
+  await f.runtime.activityAction({
+    activityKey: 'guess',
+    activityId: String(activity.id),
+    revision: Number(next.activity!.revision),
+    operation: 'quit',
+    parameters: {},
+    requestId: 'quit',
+  })
+  await f.runtime.submit('活动结束了。')
+  expect(f.calls.length).toBeGreaterThan(count)
+  expect(f.calls.at(-1)!.body.tools).toEqual(f.calls[0]!.body.tools)
+  expect(inputFromWire(f.calls.at(-1)!.body).context.activity).toBeUndefined()
 })
 
 it('applies a terminal receipt once to the initiating native actor after reopening the queued world', async () => {

@@ -896,8 +896,7 @@ export class CharacterTurn {
       }
     const policies = projection?.policies ?? mindContext(this.options, history, characterId)
     if (policies.mindPolicies) context = { ...context, ...policies }
-    const supportsBatch = this.options.batchEnabled?.(characterId) === true
-    const batchEnabled = context.activity === undefined && supportsBatch
+    const batchEnabled = context.activity === undefined && this.options.batchEnabled?.(characterId) === true
     if (batchEnabled) {
       context = {
         ...context,
@@ -909,11 +908,11 @@ export class CharacterTurn {
       }
     }
     const queries = this.options.queries
-    if (queries?.size && (supportsBatch || (context.activity === undefined && !this.options.batchEnabled))) {
+    if (queries?.size && context.activity === undefined && (this.options.batchEnabled === undefined || batchEnabled)) {
       context = {
         ...context,
         turnQueries: [...queries].map(([name, { description, schema }]) => ({ name, description, schema })),
-        ...(context.activity === undefined && { remainingReadSteps: budget.remainingReads }),
+        remainingReadSteps: budget.remainingReads,
       }
     }
     if (state.previousReceipts) context = { ...context, operationReceipts: state.previousReceipts }

@@ -220,6 +220,7 @@ function fixture(
     onCommitted?: () => Promise<void>
     loop?: ConstructorParameters<typeof CharacterTurn>[0]['loop']
     batchEnabled?: () => boolean
+    projectContext?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['projectContext']>
     queries?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['queries']>
     onReceipts?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['onReceipts']>
     resolveAction?: NonNullable<ConstructorParameters<typeof CharacterTurn>[0]['resolveAction']>
@@ -1398,6 +1399,35 @@ const moveOp = { kind: 'world_action', actionType: 'move', parameters: { locatio
 
 const look = { kind: 'query', tool: 'look', args: {} }
 const end = { ...sayOp, endTurn: true }
+
+it('withholds all queries from the activity request even for a custom decision channel', async () => {
+  let active = false
+  const read = vi.fn(async () => ({ value: [], sourceRefs: [] }))
+  const requests: CharacterTurnRequest[] = []
+  const f = fixture(
+    async ({ request }) => {
+      requests.push(request)
+      return active ? { ops: [look] } : { decision: 'abstain' }
+    },
+    [],
+    {
+      batchEnabled: () => true,
+      queries: new Map([['look', { description: 'PLUGIN_QUERY_DETAIL', schema: { type: 'object' }, read }]]),
+      projectContext: context => (active ? { ...context, activity: { id: 'game', revision: 1 } } : context),
+    },
+  )
+  expect(await f.turn.run(npc)).toMatchObject({ status: 'abstained' })
+  expect(requests[0]!.context.turnQueries).toMatchObject([{ name: 'look', description: 'PLUGIN_QUERY_DETAIL' }])
+  active = true
+  const before = f.store.readEvents(f.address)
+  expect(await f.turn.run(npc)).toMatchObject({ status: 'failed', calls: 1 })
+  expect(requests[1]!.context.activity).toMatchObject({ id: 'game' })
+  expect(requests[1]!.context).not.toHaveProperty('turnQueries')
+  expect(requests[1]!.context).not.toHaveProperty('remainingReadSteps')
+  expect(JSON.stringify(requests[1])).not.toContain('PLUGIN_QUERY_DETAIL')
+  expect(read).not.toHaveBeenCalled()
+  expect(f.store.readEvents(f.address)).toEqual(before)
+})
 
 it.each([
   { path: 'read twice', ops: [look, look, sayOp], reads: [2, 1, 0], actions: [1, 1, 1], ticks: 1 },

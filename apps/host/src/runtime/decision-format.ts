@@ -79,7 +79,12 @@ function check(owner: object, schema: WorldJsonObject, fields: WorldJsonValue, p
 export function validateAndBind(call: ChatCall, raw: WorldJsonValue, owner: object = call): WorldJsonObject {
   const { catalog } = call
   let value = objectValue(raw)
-  if (!value) throw new TypeError(catalog?.bindings ? choiceHint : '请使用本步工具或显式 abstain。')
+  if (!value) {
+    const activity = catalog?.singleDecision
+      ? (catalog.actions.move ? '' : '本步禁止移动。') + '活动中不可查询或停用习惯。'
+      : ''
+    throw new TypeError(activity + (catalog?.bindings ? choiceHint : '请使用本步工具或显式 abstain。'))
+  }
   if (!catalog) throw new TypeError('缺少本步工具目录。')
   const legacy = value.decision !== undefined
   if (legacy ? call.toolProtocolMode === 'native_multi' : !call.toolProtocolMode)
@@ -96,6 +101,13 @@ export function validateAndBind(call: ChatCall, raw: WorldJsonValue, owner: obje
         ...value,
         ops: value.ops.map(item => {
           const op = objectValue(item)
+          if (
+            catalog.singleDecision &&
+            op?.kind === 'world_action' &&
+            op.actionType === 'move' &&
+            !catalog.actions.move
+          )
+            throw new TypeError('本步禁止移动，请重新选择。')
           return op?.kind === 'world_action' ? bindChoice(catalog, op, validate) : item
         }),
       }
@@ -112,6 +124,7 @@ export function validateAndBind(call: ChatCall, raw: WorldJsonValue, owner: obje
       continue
     }
     const entry = catalog.entries.find(e => e.kind === kind && (kind !== 'query' || e.name === op.tool))
+    if (!entry && kind === 'express' && catalog.expressionPolicy) checkExpressionPolicy([], catalog.expressionPolicy)
     if (!entry || (kind === 'mind_op' && !catalog.canRetire)) throw new TypeError(path + ' 本步工具不可用。')
     if (op.kind === 'query') check(owner, entry.schema, op.args, path + '/args')
     else if (kind === 'mind_op') {
@@ -174,7 +187,17 @@ export async function decideWithFormatRetry(
       raw = await decide(call)
     }
     signal.throwIfAborted()
+    // A muted native express has no decoder entry. Use the pending name solely
+    // to diagnose and repair a lone attempt, never to reconstruct an operation.
+    const deniedExpression =
+      raw === null &&
+      call.toolProtocolMode === 'native_multi' &&
+      call.catalog?.singleDecision &&
+      !call.catalog.entries.some(entry => entry.kind === 'express') &&
+      session.turn?.pending.length === 1 &&
+      session.turn.pending[0]!.name === 'express'
     try {
+      if (deniedExpression && call.catalog?.expressionPolicy) checkExpressionPolicy([], call.catalog.expressionPolicy)
       return validateAndBind(call, raw, owner)
     } catch (error) {
       if (!(error instanceof TypeError)) throw error
@@ -201,7 +224,8 @@ export async function decideWithFormatRetry(
           } as Record<string, string>
         )[error.message] ?? error.message
       const ops = objectValue(raw)?.ops
-      const singleExpression = Array.isArray(ops) && ops.length === 1 && objectValue(ops[0])?.kind === 'express'
+      const singleExpression =
+        deniedExpression || (Array.isArray(ops) && ops.length === 1 && objectValue(ops[0])?.kind === 'express')
       if (
         attempt === 2 ||
         // Only a single expression or legacy envelope can be repaired. Never retry a mixed batch.

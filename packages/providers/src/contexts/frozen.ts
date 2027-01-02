@@ -3,7 +3,7 @@ import type { ContextSourceRef, WorldJsonObject } from '@perspectra/sdk/contract
 import { estimateRequestTokens, type ContextSegments } from '../chat/request-inspector.ts'
 import type { CommittedTurn } from '../chat/turn-proposal.ts'
 import { objectValue } from '../chat/value.ts'
-import { renderRequest, type RenderedRequest, type ChatMessage } from '../chat/wire.ts'
+import { renderRequest, sceneFields, type RenderedRequest, type ChatMessage } from '../chat/wire.ts'
 import { dialogueHistory, type DialogueHistory, type DialogueTurn } from './dialogue.ts'
 
 type Change = { sourceSeq: number; value: WorldJsonObject }
@@ -33,7 +33,7 @@ type Epoch = {
   contract: string
   through: number
   baseline: number
-  layout?: { reference: string; beforeReference: number; longerHistory: boolean }
+  layout?: { reference: string; beforeReference: number; longerHistory: boolean; scene?: string }
   sources: readonly ContextSourceRef[]
   history: Map<number, WorldJsonObject>
   excerpts: { seq: number; text: string; row: WorldJsonObject }[]
@@ -148,23 +148,32 @@ export class FrozenContext {
     }
     if (!this.options.automatic) fresh.history = new Map([...current].filter(([, row]) => notice(row) === undefined))
     const additions = [...current].filter(([seq]) => seq > (last?.through ?? through))
+    const live: WorldJsonObject = {
+      ...input.context,
+      mindPolicies: { activeHabits: [...view.activeHabits], activeSentinels: [...view.activeSentinels] },
+    }
+    // All budget candidates share this grant. Compare once, without retaining the old view.
+    const scene = digest(Object.fromEntries(sceneFields.map(name => [name, live[name]])))
     const make = (epoch: Epoch, reason: Frame['rotation'], beforeReference = epoch.history.size): Frame => {
       const entries = [...epoch.history]
-      const context = {
-        ...input.context,
+      const context: WorldJsonObject = {
+        ...live,
         history: entries.map(([, row]) => row),
         ...(epoch.excerpts.length ? { criticalHistory: epoch.excerpts.map(e => e.text) } : {}),
-        mindPolicies: { activeHabits: [...view.activeHabits], activeSentinels: [...view.activeSentinels] },
       }
       const notes = (rendered.notes ?? []).flatMap(([i, note]): [number, string][] => {
         const at = entries.findIndex(([seq]) => seq === seqs[i])
         return at < 0 ? [] : [[at, note]]
       })
-      const block = renderRequest({ ...input, context }, notes, false, beforeReference)
+      // Keep the current view before new observations only while every field still matches.
+      // After a change put history first for the rest of this window. Never reuse the old view.
+      const unchanged = reason !== 'append' || scene === last?.layout?.scene
+      const block = renderRequest({ ...input, context }, notes, false, beforeReference, unchanged)
       const boundaries = block.rendered.boundaries!
       const reference = block.content.slice(boundaries[2], boundaries[3])
       const delta = block.rendered.sections.find(section => section.name === 'historyDelta')
       const layout = {
+        ...(unchanged && { scene }),
         reference: digest(reference),
         beforeReference,
         longerHistory: !!delta && delta.end - delta.start > reference.length,

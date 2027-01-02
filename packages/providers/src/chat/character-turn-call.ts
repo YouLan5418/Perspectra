@@ -38,16 +38,18 @@ export function characterTurnCall(request: TurnRequest, frozen = false): ChatCal
 export function prepareToolCall(
   request: TurnRequest,
   sequence?: ChoiceSequence,
-  { frozen = !!sequence, strict = false, numbered: useNumbers = !!sequence }: CatalogOptions = {},
+  { frozen = !!sequence, strict = false, numbered: useNumbers = !!sequence, cachedQueries }: CatalogOptions = {},
 ): ChatCall {
   if (request.context.activity !== undefined) {
-    const { turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
-    request = { ...request, context, canExpressBeforeAction: false }
+    const { turnQueries: _queries, turnLimits: _limits, remainingReadSteps: _reads, ...context } = request.context
+    const { canContinueAfterPublish: _continue, canExpressBeforeAction: _before, ...stage } = request
+    request = { ...stage, context }
   }
-  const { catalog, context, fixedSpeech, named } = prepareCatalog(request, sequence, {
+  const { catalog, declarations, context, fixedSpeech, named } = prepareCatalog(request, sequence, {
     frozen,
     strict,
     numbered: useNumbers,
+    ...(cachedQueries && { cachedQueries }),
   })
   request = { ...request, context }
   frozen ||= named
@@ -61,6 +63,7 @@ export function prepareToolCall(
   const mode = strict ? undefined : request.toolProtocolMode
   const native = mode === 'native_multi'
   const batch = mode === 'batch_single'
+  const permitted = catalog.entries.filter(e => e.kind !== 'abstain').map(e => e.name)
   const instructions = [
     single
       ? '本步只作一次决定。主动 pass 与沉默不同。'
@@ -68,7 +71,12 @@ export function prepareToolCall(
         ? '最多 16 项。被拒绝、移动或活动改变时停止余项。'
         : '',
     single && canPerform && !catalog.actions.move ? '本步禁止移动。' : '',
-    single && catalog.entries.some(e => e.kind === 'query') ? '活动中禁止只读查询。' : '',
+    native || batch
+      ? permitted.length
+        ? (native ? '本步可用工具仅限 ' : '本步可提交的操作仅限 ') + permitted.join('、') + '。也可沉默。'
+        : '本步只能沉默。'
+      : '',
+    single && (native || batch) ? '不可查询或停用习惯（retire_habit）。活动编号和版本由系统绑定。' : '',
     expression ? '临时玩法以当前表达许可和程序裁定为准。' : '',
     expression?.speech === 'none'
       ? expression.narration === false
@@ -96,16 +104,18 @@ export function prepareToolCall(
       : !native && !batch
         ? '单独表达后本次机会结束。'
         : '',
-    native || batch
-      ? request.canExpressBeforeAction
-        ? '行动前可以先表达。'
-        : '同批不能在受控行动前表达。'
-      : beforeAction
-        ? '行动前的表达可以放在 before 中，先发表，再按最新状态裁定行动。'
-        : '',
+    single
+      ? ''
+      : native || batch
+        ? request.canExpressBeforeAction
+          ? '行动前可以先表达。'
+          : '同批不能在受控行动前表达。'
+        : beforeAction
+          ? '行动前的表达可以放在 before 中，先发表，再按最新状态裁定行动。'
+          : '',
     canRetire
       ? '可以私下停用自己的当前习惯，停用后本次结束。'
-      : catalog.entries.some(e => e.kind === 'mind_op')
+      : !single && declarations.some(e => e.kind === 'mind_op')
         ? '当前不可使用 retire_habit。'
         : '',
     request.context.lastMoveConflict ? '冲突的移动习惯均未执行。' : '',
@@ -121,12 +131,10 @@ export function prepareToolCall(
     ...(native || batch
       ? {
           toolProtocolMode: mode,
-          tools: catalog.entries.flatMap(({ kind, name, description, schema }) =>
-            kind === 'abstain' ? [] : [{ name, description, schema }],
-          ),
+          tools: declarations.map(({ name, description, schema }) => ({ name, description, schema })),
         }
       : {}),
-    schema: native ? {} : singleSchema(catalog, strict, batch),
+    schema: native ? {} : singleSchema(catalog, strict, batch, declarations),
     description: batch ? '按顺序提交一批决定或单独选择沉默。' : '提交本次决定，行动结果以实际裁定为准。',
     messages: [
       { role: 'system', content: systemPrompt(mode) },

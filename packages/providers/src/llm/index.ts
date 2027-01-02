@@ -36,6 +36,7 @@ export function officialLlmProvider(
       readonly scriptedPeer?: ScriptedPeer
       readonly settings: LlmSettings
       readonly inspector: RequestInspector
+      readonly cachedQueries?: ChatCall['tools']
       readonly transport?: {
         readonly id: string
         readonly instance: LlmTransportInstance
@@ -135,6 +136,9 @@ export function officialLlmProvider(
           {
             frozen:
               numbered || (!transport && mode !== 'legacy_single' && options.epoch?.automatic?.(characterId) === true),
+            ...((!transport || scripted) &&
+              mode !== 'legacy_single' &&
+              options.cachedQueries && { cachedQueries: options.cachedQueries }),
             strict,
             numbered,
           },

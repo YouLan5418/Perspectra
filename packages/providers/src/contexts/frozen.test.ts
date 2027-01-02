@@ -332,6 +332,125 @@ it('keeps granted knowledge before growing history when a change in live state p
   expect(render(4, [[4, 'new']]).wire).not.toContain(content)
 })
 
+it('keeps the same prefix through activity entry, policy changes and exit without carrying old grants', () => {
+  const { render } = fixture()
+  const step = (seq: number, grants: WorldJsonObject) =>
+    render(seq, [[seq, 'history-' + seq]], { knowledge: 'reference', ...grants })
+  const ordinary = { turnQueries: [{ name: 'read_map' }], actionRules: [{ definition: 'outside' }] }
+  const before = step(1, ordinary)
+  const entered = step(2, { activity: { id: 'game', revision: 1 }, actionRules: [{ tool: 'play' }] })
+  const muted = step(3, { activity: { id: 'game', revision: 2 }, actionRules: [] })
+  const after = step(4, ordinary)
+  const prefix = before.wire.slice(0, before.wire.indexOf('【当前处境】'))
+  expect(prefix).toContain('reference')
+  expect(prefix).not.toMatch(/read_map|outside/)
+  for (const frame of [entered, muted, after]) {
+    expect(frame.segments).toMatchObject({ rotation: 'append', epoch: 1 })
+    expect(frame.wire.startsWith(prefix)).toBe(true)
+  }
+  expect(entered.wire).toMatch(/history-2.*play/s)
+  expect(entered.wire).not.toMatch(/read_map|outside/)
+  expect(muted.wire).not.toMatch(/read_map|outside|play/)
+  expect(after.wire).toMatch(/history-2.*history-3.*history-4.*read_map.*outside/s)
+  expect(after.wire).not.toMatch(/game|play/)
+})
+
+it('keeps an unchanged view ahead of activity updates, then yields that position to history on change', () => {
+  const { render } = fixture()
+  const send = (seq: number, name: string) =>
+    render(seq, [[seq, 'row-' + seq]], { scene: { name }, activity: { id: 'play', revision: seq } })
+  const first = send(1, 'old-room')
+  const next = send(2, 'old-room')
+  expect(next.wire.startsWith(first.wire.split('当前活动')[0]!)).toBe(true)
+  expect(next.wire).toMatch(/old-room.*row-2.*当前活动/s)
+  const moved = send(3, 'new-room')
+  expect(moved.wire).not.toContain('old-room')
+  expect(moved.wire).toMatch(/row-2.*row-3.*new-room/s)
+  expect(send(4, 'new-room').wire).toMatch(/row-3.*row-4.*new-room/s)
+})
+
+it.each(['silence', 'public speech'])(
+  'replays settled %s only within the same activity grant and never transfers its private view',
+  mode => {
+    const sources: ContextSourceRef[] = []
+    const history: WorldJsonObject[] = []
+    const segments = [{ type: 'speech', text: '我看到了。' }]
+    const renderer = new FrozenContext({
+      softLimitTokens: 20000,
+      read: () => ({
+        scope: 'actor',
+        sources,
+        activeHabits: [],
+        activeSentinels: [],
+        changes: [],
+        invalidated: false,
+        valid: () => true,
+      }),
+    })
+    let seq = 0
+    const send = (activity?: WorldJsonObject, locationId = 'room') => {
+      const context = {
+        character: { characterId: 'actor' },
+        history: history.slice(),
+        locationId,
+        scene: { locationId },
+        affordances: [{ actionType: 'move', destinations: [{ locationId: 'room' }, { locationId: 'hall' }] }],
+        ...(activity && { activity }),
+      }
+      const input = {
+        context,
+        toolProtocolMode: 'native_multi',
+        continuation: false,
+        canPerform: mode === 'silence',
+        expressionOnly: mode === 'public speech',
+      }
+      const messages = [
+        { role: 'system', content: 'rules' },
+        { role: 'user', content: '' },
+      ]
+      const outcome: CommittedTurn = {}
+      const plan = renderer.prepare(
+        messages,
+        { input, sections: [] },
+        1,
+        'actor',
+        ++seq,
+        sources.map(s => s.sourceSeq),
+        [],
+        outcome,
+      )
+      const { messages: opening, tail = [] } = plan.initial
+      const wire = [...opening, ...tail]
+      const selected = plan.preflight({ messages: wire })
+      selected.commit()
+      if (mode === 'public speech') {
+        outcome.calls = [{ id: 'reply-' + seq, name: 'express', args: { scope: 'scene_public', segments } }]
+        sources.push({ sourceSeq: seq + 1 } as ContextSourceRef)
+        history.push({ kind: 'self', content: { actionType: 'speak', segments } })
+      } else outcome.calls = []
+      return { wire: JSON.stringify(wire), appended: !!selected.segments.wireAppended }
+    }
+    const state = { id: 'game', revision: 1, game: { private: { value: 'previous-secret' } } }
+    expect(send().appended).toBe(false)
+    expect(send(state).appended).toBe(false)
+    const continued = send(state)
+    expect(continued.appended).toBe(true)
+    if (mode === 'public speech') expect(continued.wire).toContain('reply-2')
+    // Even a public move menu cannot erase a position change inside an activity.
+    expect(send(state, 'hall').appended).toBe(false)
+    expect(send(state).appended).toBe(false)
+    const changed = send({ ...state, game: { private: {} } })
+    expect(changed.appended).toBe(false)
+    expect(changed.wire).not.toContain('previous-secret')
+    expect(send(state).appended).toBe(false)
+    expect(send({ ...state, revision: 2 }).appended).toBe(false)
+    expect(send({ ...state, id: 'child', revision: 2 }).appended).toBe(false)
+    const exit = send()
+    expect(exit.appended).toBe(false)
+    expect(exit.wire).not.toMatch(/previous-secret|child/)
+  },
+)
+
 it('selects the current grant under pressure without mutating a rejected candidate', () => {
   let select = false
   let probes = 0
