@@ -129,7 +129,7 @@ import {
   parseStatusOperationResult,
   statusObservationScope,
 } from './status-operations.ts'
-import { compileOperationContract, GameplayContractError } from './gameplay-contract.ts'
+import { compileOperationContract, GameplayContractError, gameplayReceiptId } from './gameplay-contract.ts'
 
 import {
   OperationRegistry,
@@ -2659,7 +2659,7 @@ export class GameplayRuntime {
         eventType: 'observation.upsert',
         eventVersion: 1,
         data: {
-          id: actionId + ':gameplay:' + recipient,
+          id: gameplayReceiptId(actionId, recipient),
           value: {
             observerId: recipient,
             content: { status: 'accepted', actorId, operationId, resultDescription: text },

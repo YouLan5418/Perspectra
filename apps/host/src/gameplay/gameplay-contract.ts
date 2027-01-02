@@ -2,6 +2,11 @@ import Ajv, { type ValidateFunction } from 'ajv'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import type { OperationDefinition } from '@perspectra/sdk'
 
+/** Stable observation key for a single recipient's projected operation result. */
+export function gameplayReceiptId(actionId: string, recipient: string) {
+  return actionId + ':gameplay:' + recipient
+}
+
 export interface CompiledOperationContract<TParams extends WorldJsonObject, TOutcome extends WorldJsonValue> {
   readonly parseParameters: (value: unknown) => TParams
   readonly parseOfferParameters: (value: unknown) => Partial<TParams>

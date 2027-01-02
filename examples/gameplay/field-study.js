@@ -13,6 +13,12 @@ globalThis.activityScript = {
         schema: { type: 'object', properties: {}, additionalProperties: false },
       },
       {
+        id: 'reclaim-book',
+        label: '收回勘查簿',
+        requiresTurn: false,
+        schema: { type: 'object', properties: {}, additionalProperties: false },
+      },
+      {
         id: 'leave',
         label: '合上勘查簿',
         requiresTurn: true,
@@ -47,7 +53,8 @@ globalThis.activityScript = {
       narration: true,
       move: false,
       interactions: [],
-      operations: actorId === 'character:cheng' ? ['record'] : ['record', 'pass-book', 'leave'],
+      operations: actorId === 'character:cheng' ? ['record']
+        : view.game.turn === 'character:cheng' ? ['reclaim-book'] : ['record', 'pass-book', 'leave'],
     }
   },
   settle({ state, actorId, bindingId, operation, targetRef, parameters, outcome }) {
@@ -68,6 +75,11 @@ globalThis.activityScript = {
     }
   },
   resolve(state, actorId, operation) {
+    if (operation === 'reclaim-book' && actorId === state.participants[0] && state.game.turn === 'character:cheng')
+      return {
+        game: { ...state.game, turn: actorId },
+        description: '你收回了勘查簿。', audience: 'participants',
+      }
     if (operation === 'pass-book' && actorId === state.participants[0])
       return {
         game: { ...state.game, turn: 'character:cheng' },

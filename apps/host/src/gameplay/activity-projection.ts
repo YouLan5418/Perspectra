@@ -153,7 +153,7 @@ export function parseActivityOperationResult(
     resolved.description.length > 2000 ||
     !['participants', 'self'].includes(String(resolved.audience))
   )
-    throw new TypeError('游戏结果无效')
+    throw new TypeError('活动结果无效')
   if (
     Object.hasOwn(resolved, 'items') &&
     (!Array.isArray(resolved.items) || resolved.items.length > activityOutcomeLimits.items)

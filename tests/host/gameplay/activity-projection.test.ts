@@ -142,7 +142,7 @@ it('reads an author refusal as an answer and advances the revision of an accepte
 it('refuses malformed results and games that break the participant shape', () => {
   const good = { game: game(), description: '好', audience: 'self' }
   expect(() => parseActivityOperationResult({ ...good, extra: 1 }, rules, state())).toThrow(TypeError)
-  expect(() => parseActivityOperationResult({ ...good, audience: 'everyone' }, rules, state())).toThrow('游戏结果无效')
+  expect(() => parseActivityOperationResult({ ...good, audience: 'everyone' }, rules, state())).toThrow('活动结果无效')
   expect(() =>
     parseActivityOperationResult({ ...good, game: game({ private: { [PLAYER]: {} } }) }, rules, state()),
   ).toThrow('私有变量')

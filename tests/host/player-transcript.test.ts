@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { brandId, type CharacterView, type StoredWorldEvent } from '@perspectra/sdk/contracts'
 import {
-  activityTransitionReceipts,
+  activityReceiptLabels,
   playerMessages,
   playerTranscript,
 } from '../../apps/host/src/runtime/player-transcript.ts'
@@ -42,7 +42,7 @@ describe('player-facing playtest transcript', () => {
   it('omits only the matching activity start receipt while retaining authored openings, speech and later results', () => {
     const player = brandId('character:player', 'CharacterId')
     const titleReceipt = '校园手帐开始。'
-    const receipts = activityTransitionReceipts([
+    const receipts = activityReceiptLabels(player, [
       {
         eventType: 'activity.updated',
         data: { operation: 'start', actionId: 'enter-campus', description: titleReceipt },
@@ -84,15 +84,71 @@ describe('player-facing playtest transcript', () => {
       })),
     } as unknown as CharacterView
     expect(
-      playerTranscript(view, new Map([[player, '玩家']]), player, { activityTransitionReceipts: receipts }).map(
-        ({ seq, speaker, text }) => [seq, speaker, text],
-      ),
+      playerTranscript(view, new Map([[player, '玩家']]), player, receipts).map(({ seq, speaker, text }) => [
+        seq,
+        speaker,
+        text,
+      ]),
     ).toEqual([
       [3, '旁白', '第一小节从弱拍开始。'],
       [4, '玩家', titleReceipt],
-      [5, '游戏结果', titleReceipt],
-      [7, '游戏结果', '手动恢复。'],
+      [5, '活动结果', titleReceipt],
+      [7, '活动结果', '手动恢复。'],
     ])
+  })
+
+  it('prefers the visible operation receipt for the same action without deduplicating speech or other actions', () => {
+    const player = brandId('character:player', 'CharacterId')
+    const actorId = 'character:cheng'
+    const feedback = (actionId: string, sourceSeq: number) => ({
+      id: actionId + ':' + player,
+      sourceSeq,
+      value: {
+        actionId,
+        observerId: player,
+        content: { status: 'accepted', actorId, actionType: 'interact', resultDescription: '执行反馈' },
+      },
+    })
+    const receipt = (actionId: string, sourceSeq: number, text: string) => ({
+      id: actionId + ':gameplay:' + player,
+      sourceSeq,
+      value: {
+        observerId: player,
+        content: { status: 'accepted', actorId, operationId: 'investigation:search', resultDescription: text },
+      },
+    })
+    const view = {
+      characterId: player,
+      observations: [
+        // An authorized projection can be ordered by observation ID, independently of the event sequence.
+        feedback('first', 3),
+        receipt('second', 4, '翻找。'),
+        feedback('second', 5),
+        receipt('first', 2, '翻找。'),
+        feedback('unrelated', 6),
+        receipt('empty', 7, '  '),
+        feedback('empty', 8),
+        {
+          id: 'spoken',
+          sourceSeq: 9,
+          value: {
+            observerId: player,
+            content: { status: 'accepted', speech: { characterId: actorId, text: '执行反馈' } },
+          },
+        },
+      ],
+    } as unknown as CharacterView
+    const lines = playerTranscript(view, new Map([[actorId, '澄']]), player)
+    expect(lines.map(row => [row.seq, row.speaker, row.text])).toEqual([
+      [2, '活动结果', '翻找。'],
+      [4, '活动结果', '翻找。'],
+      [6, '澄', '执行反馈'],
+      [8, '澄', '执行反馈'],
+      [9, '澄', '执行反馈'],
+    ])
+    expect(lines[0]).toMatchObject({ sceneNotice: true, player: false })
+    expect(lines[0]).not.toHaveProperty('speakerId')
+    expect(lines.at(-1)).toMatchObject({ sceneSpeech: true, speakerId: actorId })
   })
 
   it('uses only the already authorized player observations', () => {

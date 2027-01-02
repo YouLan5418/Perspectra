@@ -7,7 +7,7 @@ import {
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
 import type { HostState } from './http-server.ts'
-import { activityTransitionReceipts, SceneClock } from './player-transcript.ts'
+import { activityReceiptLabels, SceneClock } from './player-transcript.ts'
 
 type ScopedView = Pick<CharacterView, 'characterId' | 'observations'>
 type Transcript = HostState['transcript']
@@ -93,20 +93,21 @@ export class PlayerReadout {
     )
       prior = undefined
     const delta = prior ? events.slice(prior.last.seq) : events
-    const receipts = activityTransitionReceipts(delta)
+    let labels = activityReceiptLabels(view.characterId, delta)
     const added = prior && appendedRows(view, prior, delta)
     if (
       prior &&
       (!added ||
-        [...receipts].some(
+        [...labels.activityTransitionReceipts].some(
           ([id, description]) => prior!.transitions.has(id) && prior!.receipts.get(id) !== description,
         ))
     )
       prior = undefined
 
     const tail = prior ? delta : events
-    const all = prior?.receipts ?? (tail === delta ? receipts : activityTransitionReceipts(events))
-    if (prior) for (const [id, text] of receipts) all.set(id, text)
+    if (tail !== delta) labels = activityReceiptLabels(view.characterId, tail)
+    const all = prior?.receipts ?? labels.activityTransitionReceipts
+    if (prior) for (const [id, text] of labels.activityTransitionReceipts) all.set(id, text)
     const transitions = prior?.transitions ?? new Set<string>()
     // Keep the latest visible transfer even if the player no longer holds that item.
     // A rebuilt observation set discards these links together with the old transcript.
@@ -117,7 +118,7 @@ export class PlayerReadout {
       tail,
       append,
       view: append ? { characterId: view.characterId, observations: added! } : view,
-      labels: { activityTransitionReceipts: all, onTransition: (id: string) => transitions.add(id) },
+      labels: { ...labels, activityTransitionReceipts: all, onTransition: (id: string) => transitions.add(id) },
       onCustodyLine: (id: string, seq: number, pickup: boolean) => {
         if (seq > (custody.get(id)?.seq ?? -1)) custody.set(id, { seq, pickup })
       },

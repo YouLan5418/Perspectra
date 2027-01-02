@@ -56,6 +56,40 @@ it('remembers an early transition and invalidates a displayed duplicate when its
   expect(playerViewPatch(displayed.view, revised.view)).toEqual({ history: [] })
 })
 
+it('labels an immediate player activity result the same on append and rebuild without relabeling other actions', () => {
+  const render = reader()
+  const before = observe(1, 'a', '早安')
+  render([before.event], [before.row])
+  const interaction = (sourceSeq: number, actionId: string) => {
+    const content = { status: 'accepted', actorId: actor, actionType: 'interact', resultDescription: '收回了。' }
+    const value = { actionId, observerId: actor, content }
+    return {
+      row: { id: actionId, kind: 'observation', sourceSeq, value } as Observation,
+      event: event(sourceSeq, 'observation.upsert', { id: actionId, value }),
+    }
+  }
+  const local = interaction(3, 'book')
+  const other = interaction(4, 'other')
+  const events = [
+    before.event,
+    event(2, 'activity.updated', {
+      actorId: actor,
+      actionId: 'book',
+      operation: 'reclaim-book',
+      description: '收回了。',
+    }),
+    local.event,
+    other.event,
+  ]
+  const observations = [before.row, local.row, other.row]
+  const after = render(events, observations)
+  expect(after.change.append).toBe(true)
+  expect(after.history[1]).toMatchObject({ speaker: '活动结果', sceneNotice: true, interactionReceipt: true })
+  expect(after.history[1]).not.toHaveProperty('speakerId')
+  expect(after.history[2]).toMatchObject({ speakerId: actor, interactionReceipt: true })
+  expect(reader()(events, observations).history).toEqual(after.history)
+})
+
 it('replaces withdrawn, overwritten and forked observations even at equal event heights', () => {
   const render = reader()
   const a = observe(1, 'line', '原话'),

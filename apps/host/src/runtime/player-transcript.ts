@@ -6,6 +6,7 @@ import { brandId, compareWorldText, type CharacterId, type CharacterView } from 
 import type { CompiledWorldManifest } from '@perspectra/core/kernel'
 import type { HostState } from './http-server.ts'
 import type { StoredWorldEvent } from '@perspectra/sdk/contracts'
+import { gameplayReceiptId } from '../gameplay/gameplay-contract.ts'
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -45,6 +46,7 @@ export interface PlayerTranscriptLabels {
   readonly entityNames?: ReadonlyMap<string, string>
   readonly locationNames?: ReadonlyMap<string, string>
   readonly activityTransitionReceipts?: ReadonlyMap<string, string>
+  readonly playerActivityActions?: ReadonlySet<string>
   readonly onTransition?: (actionId: string) => void
 }
 
@@ -113,19 +115,35 @@ export function playerMessages(
   return recent
 }
 
-/** Receipts accompanying a start or an automatic return, keyed by the committed action that produced them. */
-export function activityTransitionReceipts(
-  events: readonly { eventType: string; data: unknown }[],
-): Map<string, string> {
-  const receipts = new Map<string, string>()
+/** Only use action identities to label visible observations. Never project an activity's private state. */
+export function activityReceiptLabels(playerId: CharacterId, events: readonly { eventType: string; data: unknown }[]) {
+  const activityTransitionReceipts = new Map<string, string>()
+  const playerActivityActions = new Set<string>()
   for (const event of events) {
     if (event.eventType !== 'activity.updated') continue
     const data = object(event.data)
     if (!data || typeof data.actionId !== 'string' || typeof data.description !== 'string') continue
     if (data.operation === 'start' || (data.operation === 'resume' && data.requestId === undefined))
-      receipts.set(data.actionId, data.description)
+      activityTransitionReceipts.set(data.actionId, data.description)
+    // Immediate player controls commit their result without the activity metadata of scheduled actions.
+    if (data.actorId === playerId && data.operationRef === undefined) playerActivityActions.add(data.actionId)
   }
-  return receipts
+  return { activityTransitionReceipts, playerActivityActions }
+}
+
+function isGameplayReceipt(content: Record<string, unknown> | undefined): content is {
+  actorId: string
+  operationId: string
+  resultDescription: string
+} {
+  return (
+    content?.status === 'accepted' &&
+    typeof content.operationId === 'string' &&
+    typeof content.actorId === 'string' &&
+    !content.actionType &&
+    typeof content.resultDescription === 'string' &&
+    !!content.resultDescription.trim()
+  )
 }
 
 export function playerTranscript(
@@ -135,6 +153,15 @@ export function playerTranscript(
   labels: PlayerTranscriptLabels = {},
   onCustodyLine?: (itemId: string, seq: number, pickedUpByPlayer: boolean) => void,
 ): HostState['transcript'] {
+  // Both observations commit together, but the player's view can list them in either order.
+  // Only a result actually delivered to this player can replace the ordinary interaction feedback.
+  const receipts = new Map<string, string>()
+  for (const { id, value } of view.observations) {
+    const envelope = object(value)
+    if (envelope?.observerId !== playerId) continue
+    const content = object(envelope.content)
+    if (isGameplayReceipt(content)) receipts.set(id, content.actorId)
+  }
   return view.observations
     .flatMap(observation => {
       const envelope = object(observation.value)
@@ -178,17 +205,11 @@ export function playerTranscript(
           return [{ seq: observation.sourceSeq, speaker: '旁白', text, player: false, sceneNotice: true as const }]
       }
       // Common-script results are projected separately for each recipient by the rulebook.
-      if (
-        typeof content.operationId === 'string' &&
-        typeof content.resultDescription === 'string' &&
-        content.resultDescription.trim() &&
-        typeof content.actorId === 'string' &&
-        !content.actionType
-      )
+      if (isGameplayReceipt(content))
         return [
           {
             seq: observation.sourceSeq,
-            speaker: '游戏结果',
+            speaker: '活动结果',
             sceneNotice: true as const,
             text: content.resultDescription,
             player: false,
@@ -202,12 +223,25 @@ export function playerTranscript(
         if (content?.actionType === 'interact' && typeof content.actorId === 'string') {
           const transfer = object(content.interaction)
           if (typeof transfer?.entityId !== 'string') {
+            if (
+              !activity &&
+              envelope?.observerId === playerId &&
+              typeof envelope.actionId === 'string' &&
+              receipts.get(gameplayReceiptId(envelope.actionId, playerId)) === content.actorId
+            )
+              return []
+            const activityResult =
+              activity ||
+              (content.actorId === playerId &&
+                envelope?.observerId === playerId &&
+                typeof envelope.actionId === 'string' &&
+                labels.playerActivityActions?.has(envelope.actionId))
             return typeof content.resultDescription === 'string' && content.resultDescription.trim()
               ? [
                   {
                     seq: observation.sourceSeq,
-                    speaker: activity ? '游戏结果' : (names.get(content.actorId) ?? content.actorId),
-                    ...(activity
+                    speaker: activityResult ? '活动结果' : (names.get(content.actorId) ?? content.actorId),
+                    ...(activityResult
                       ? { sceneNotice: true as const }
                       : { speakerId: brandId(content.actorId, 'CharacterId') }),
                     text: content.resultDescription,

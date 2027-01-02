@@ -11,6 +11,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { frontendActionRequest } from '@perspectra/frontend'
 import { brandId, type ActionAffordance, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import { assembleRoleplay } from '../../../apps/host/src/official-bundle.ts'
+import { preflightSave } from '../../../apps/host/src/save-preflight.ts'
 import { FrontendActions, projectPlayerView } from '../../../apps/host/src/runtime/frontend-adapter.ts'
 import { createHostServer, type HostState } from '../../../apps/host/src/runtime/http-server.ts'
 import { fieldStudyFixture } from '../../support/field-study.ts'
@@ -108,6 +109,25 @@ it('reuses the generated search through the public HTTP player interface with on
   ])
   await perform(bound, 'bound')
   expect(world.events()).toEqual(committed)
+})
+
+it('refuses to open a second world in an existing save after replacing the activity script', async () => {
+  const open = setup()
+  const world = await open()
+  const { pack, data } = world
+  const file = join(pack, 'scripts/activities/field-study.js')
+  const source = readFileSync(file, 'utf8')
+  const events = world.events()
+  await world.close()
+
+  writeFileSync(file, source.replace('收回勘查簿', '取回勘查簿'))
+  await expect(preflightSave(pack, data)).rejects.toThrow(/世界包与存档中的世界不一致/)
+  await expect(open().then(changed => changed.close())).rejects.toThrow(/世界包与存档中的世界不一致/)
+
+  writeFileSync(file, source)
+  const restored = await open()
+  onTestFinished(() => restored.close())
+  expect(restored.events()).toEqual(events)
 })
 
 it('shares a search between the player and the stage, settling only its active binding and preserving retries across reopen', async () => {

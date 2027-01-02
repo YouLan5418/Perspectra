@@ -36,7 +36,7 @@ const begin = {
   revision: 0,
 }
 async function fixture(
-  mode: 'ordinary' | 'study' | 'multiple' | 'unassigned' | 'legacy_single' | 'batch_single',
+  mode: 'ordinary' | 'study' | 'multiple' | 'unassigned' | 'exhausted' | 'legacy_single' | 'batch_single',
   options: {
     inspectMenu?: boolean
     autonomy?: readonly string[]
@@ -60,10 +60,11 @@ async function fixture(
       writeFileSync(path, readFileSync(path, 'utf8').replaceAll(search, options.rename))
     }
   }
-  if (mode === 'unassigned') {
+  if (mode === 'unassigned' || mode === 'exhausted') {
     const path = join(pack, 'worldpack.source.json')
     const manifest = JSON.parse(readFileSync(path, 'utf8'))
-    delete manifest.operationGrants.characters[cheng]
+    if (mode === 'unassigned') delete manifest.operationGrants.characters[cheng]
+    else manifest.scripts.gameplay.config.energy = 1
     writeFileSync(path, JSON.stringify(manifest))
   }
   if (options.autonomy) {
@@ -121,7 +122,7 @@ async function fixture(
       }
       return { tool: mode === 'batch_single' ? { abstain: true } : { decision: 'abstain' } }
     }
-    if (options.inspectMenu || selected || !choice) return { text: 'abstain' }
+    if (options.inspectMenu || selected >= (mode === 'exhausted' ? 2 : 1) || !choice) return { text: 'abstain' }
     selected++
     const operation = { name: options.auto ? 'interact' : 'search_room', args: options.direct ? {} : { choice } }
     return { calls: mode === 'multiple' ? [operation, operation] : [operation] }
@@ -158,6 +159,73 @@ it('accepts search_room({}) for the only authorized room and commits its effect 
       .filter(event => event.eventType === 'status.updated'),
   ).toHaveLength(1)
 })
+
+it.each(['exhausted', 'unassigned'] as const)(
+  'lets the player reclaim the book without a second settlement when Cheng is %s',
+  async mode => {
+    const { runtime, events, calls } = await fixture(mode)
+    const start = await runtime.activityAction(begin)
+    const reclaim = (state: typeof start) => projectPlayerView(state).actions.find(row => row.label === '收回勘查簿')
+    const pass = (revision: number) =>
+      runtime.activityAction({
+        ...begin,
+        operation: 'pass-book',
+        activityId: String(start.activity!.id),
+        revision,
+        requestId: 'pass-' + revision,
+      })
+    expect(reclaim(start)).toBeUndefined()
+    const first = await pass(Number(start.activity!.revision))
+    const records = mode === 'exhausted' ? 1 : 0
+    if (records) {
+      expect(first.activity).toMatchObject({ game: { turn: player, public: { records } } })
+      expect(reclaim(first)).toBeUndefined()
+    }
+    const waiting = records ? await pass(Number(first.activity!.revision)) : first
+    expect(waiting.activity).toMatchObject({ game: { active: true, turn: cheng, public: { records } } })
+    if (records)
+      expect(events()).toContainEqual(
+        expect.objectContaining({
+          eventType: 'action.resolved',
+          data: expect.objectContaining({
+            actorId: cheng,
+            accepted: false,
+            rejection: expect.objectContaining({ code: 'INSUFFICIENT_ENERGY' }),
+          }),
+        }),
+      )
+    expect(JSON.stringify(calls.map(call => call.body))).not.toContain('activity:reclaim-book')
+    const take = reclaim(waiting)
+    expect(take?.kind).toBe('activity')
+    const at = events().length
+    const callsBefore = calls.length
+    const recovered = await runtime.perform(take!.action, undefined, 'take-back')
+    expect(recovered.activity).toMatchObject({
+      revision: Number(waiting.activity!.revision) + 1,
+      game: { active: true, turn: player, round: records + 1, public: { records } },
+    })
+    expect(reclaim(recovered)).toBeUndefined()
+    expect(projectPlayerView(recovered).history.at(-1)).toMatchObject({
+      speaker: '活动结果',
+      sceneNotice: true,
+      text: '你收回了勘查簿。',
+    })
+    expect(projectPlayerView(recovered).actions.map(row => row.label)).toEqual(
+      expect.arrayContaining(['搜查房间', '合上勘查簿']),
+    )
+    const committed = events()
+    const delta = committed.slice(at)
+    expect(delta.filter(e => e.eventType === 'status.updated')).toHaveLength(0)
+    expect(delta.filter(e => e.eventType === 'activity.updated')).toMatchObject([
+      { data: { operation: 'reclaim-book' } },
+    ])
+    await runtime.perform(take!.action, undefined, 'take-back')
+    await expect(runtime.perform(take!.action, undefined, 'stale-take-back')).rejects.toThrow()
+    expect(calls).toHaveLength(callsBefore)
+    expect(events()).toEqual(committed)
+  },
+  30000,
+)
 
 it.each(['ordinary', 'bound', 'inspect'] as const)(
   'preserves a world operation with an activity namespace during %s',
@@ -440,6 +508,18 @@ it.each(['ordinary', 'study', 'multiple', 'unassigned', 'legacy_single', 'batch_
     expect(charges).toHaveLength(Number(applied))
     expect(settlements).toHaveLength(Number(applied && !ordinary))
     if (applied) {
+      const visible = projectPlayerView(state).history.filter(row => !row.player)
+      expect(visible.map(row => [row.speaker, row.text])).toEqual([
+        ...(ordinary
+          ? []
+          : [
+              ['旁白', '澄把台灯移到桌边，翻开一册空白的勘查簿。'],
+              ['活动结果', '你把勘查簿交给澄。'],
+            ]),
+        ['活动结果', '在房间里翻找。'],
+      ])
+      expect(visible.at(-1)).toMatchObject({ sceneNotice: true })
+      expect(visible.at(-1)).not.toHaveProperty('speakerId')
       expect(charges[0]!.data).toMatchObject({
         changes: [
           { holderId: cheng, key: 'energy', value: 2 },

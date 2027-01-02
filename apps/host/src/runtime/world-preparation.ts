@@ -163,6 +163,8 @@ export async function prepareWorld({
     ) {
       throw new TypeError('日历规则需要创建此存档时锁定的世界包。请选回原包或新建存档。')
     }
+    // The pack hash determines the world address. A changed script must not create
+    // a second world in an existing save, even for packs without managed gameplay data.
     if (recovered && activation.packHash !== recovered.manifest.contentPack?.packHash)
       throw new TypeError('所选世界包与存档中的世界不一致，请选回原世界包。')
     const binding = recovered?.manifest.playerBindings[0]

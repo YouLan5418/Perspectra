@@ -56,7 +56,7 @@ it('submits the current activity option once and retires the page port on leavin
     history: [
       { seq: 1, speaker: '林澄', text: '上次的聊天', sceneSpeech: true },
       { seq: 2, speaker: '收件人', text: '飞讯私信' },
-      { seq: 3, speaker: '游戏结果', text: '活动回执', sceneNotice: true },
+      { seq: 3, speaker: '活动结果', text: '活动回执', sceneNotice: true },
       { seq: 4, speaker: '林澄', text: '我再试一次。', sceneSpeech: true, player: false },
     ],
     activity: { key: 'read-note', id: 'instance-1', active: true, revision: 1, public: {} },
