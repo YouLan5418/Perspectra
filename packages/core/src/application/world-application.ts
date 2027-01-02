@@ -86,9 +86,11 @@ import type { MountedBranch, WorldBranchAccess } from './world-branch-access.ts'
 import { WorldReadQueries } from './world-read-queries.ts'
 import { CycleHookFault, WorldExecutionEngine } from './execution-engine.ts'
 import {
+  advanceLogicalTime,
   beforeObservation,
   executeWorldRound,
   validateWorldRoundEffects,
+  type ElapsedDomainSettlement,
   type WorldRoundSnapshot,
   type WorldRoundEffects,
 } from './world-round-execution.ts'
@@ -438,7 +440,7 @@ export type BranchWorkStep =
 
 /** Local composition root and the only production entrypoint into branch-owned state. */
 export class WorldApplication {
-  readonly #inputTails = new Map<string, Promise<unknown>>()
+  readonly #branchWorkTails = new Map<string, Promise<unknown>>()
   readonly #root = new Context()
   // An engine can survive a maintenance remount. Its synchronous admission check must use the current handle.
   readonly #branches = new Map<string, { pending: Promise<MountedBranch>; current?: MountedBranch }>()
@@ -1044,57 +1046,59 @@ export class WorldApplication {
     }
   }
 
-  #queueNextPlayerInput(address: WorldAddress, correlationId: string, waitingFor?: string): Promise<BranchWorkStep> {
+  #queueBranchWork<T>(address: WorldAddress, work: () => Promise<T>): Promise<T> {
     const key = worldAddressKey(address)
-    const previous = this.#inputTails.get(key) ?? Promise.resolve()
-    const run = previous
-      .catch(() => undefined)
-      .then(() =>
-        this.#integrityGuard(address, 'player-input.process', async (branch): Promise<BranchWorkStep> => {
-          // A due clock batch hands off the coordinator lease. Drain before the FIFO
-          // worker claims an input so completion still uses its original fencing token.
-          const pending = beforeObservation({ address, store: branch.store.store, leases: branch.store.leases })
-          if (pending) await pending
-          const inbox = branch.store.inbox
-          if (waitingFor !== undefined) {
-            const target = inbox.readPlayerInput(address, waitingFor)
-            if (target && PLAYER_INPUT_TRANSITIONS[target.status].length === 0) return { status: 'idle' }
-          }
-          const earlier = inbox.nextIndependentKey(address)
-          if (earlier !== undefined) {
-            try {
-              const round = await branch.kernel.processNextAcceptedStep(correlationId)
-              return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
-            } catch (error) {
-              // Only the caller awaiting a later, unrelated input may continue past this terminal fault.
-              if (
-                waitingFor !== undefined &&
-                earlier !== waitingFor &&
-                isPluginFault(error) &&
-                inbox.readStatus(address, { idempotencyKey: earlier })?.status === 'failed'
-              )
-                return { status: 'idle' }
-              throw error
-            }
-          }
-          const control = testBoundaries()
-          const worker = this.#playerIntentWorker(branch, address, correlationId)
-          const input = control
-            ? await testInput(control, branch.kernel, () => worker.processNext())
-            : await worker.processNext()
-          if (input === undefined) return { status: 'idle' }
-          return {
-            status: 'player_input',
-            inputId: input.inputId,
-            inputStatus: input.status,
-            round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
-          }
-        }),
-      )
-    this.#inputTails.set(key, run)
+    const previous = this.#branchWorkTails.get(key) ?? Promise.resolve()
+    const run = previous.then(work, work)
+    this.#branchWorkTails.set(key, run)
     return run.finally(() => {
-      if (this.#inputTails.get(key) === run) this.#inputTails.delete(key)
+      if (this.#branchWorkTails.get(key) === run) this.#branchWorkTails.delete(key)
     })
+  }
+
+  #queueNextPlayerInput(address: WorldAddress, correlationId: string, waitingFor?: string): Promise<BranchWorkStep> {
+    return this.#queueBranchWork(address, () =>
+      this.#integrityGuard(address, 'player-input.process', async (branch): Promise<BranchWorkStep> => {
+        // A due clock batch hands off the coordinator lease. Drain before the FIFO
+        // worker claims an input so completion still uses its original fencing token.
+        const pending = beforeObservation({ address, store: branch.store.store, leases: branch.store.leases })
+        if (pending) await pending
+        const inbox = branch.store.inbox
+        if (waitingFor !== undefined) {
+          const target = inbox.readPlayerInput(address, waitingFor)
+          if (target && PLAYER_INPUT_TRANSITIONS[target.status].length === 0) return { status: 'idle' }
+        }
+        const earlier = inbox.nextIndependentKey(address)
+        if (earlier !== undefined) {
+          try {
+            const round = await branch.kernel.processNextAcceptedStep(correlationId)
+            return round === undefined ? { status: 'idle' } : { ...round, status: 'player_round' }
+          } catch (error) {
+            // Only the caller awaiting a later, unrelated input may continue past this terminal fault.
+            if (
+              waitingFor !== undefined &&
+              earlier !== waitingFor &&
+              isPluginFault(error) &&
+              inbox.readStatus(address, { idempotencyKey: earlier })?.status === 'failed'
+            )
+              return { status: 'idle' }
+            throw error
+          }
+        }
+        const control = testBoundaries()
+        const worker = this.#playerIntentWorker(branch, address, correlationId)
+        const input = control
+          ? await testInput(control, branch.kernel, () => worker.processNext())
+          : await worker.processNext()
+        if (input === undefined) return { status: 'idle' }
+        return {
+          status: 'player_input',
+          inputId: input.inputId,
+          inputStatus: input.status,
+          round: input.status === 'completed' ? parsePlayerRoundResult(input.records.completed!) : null,
+        }
+      }),
+    )
   }
 
   #playerIntentWorker(branch: MountedBranch, address: WorldAddress, correlationId: string): PlayerIntentWorker {
@@ -1290,6 +1294,35 @@ export class WorldApplication {
     return this.#integrityGuard(address, 'world.head', branch => branch.store.store.head(address), false)
   }
 
+  async logicalTime(address: WorldAddress): Promise<number> {
+    return this.#integrityGuard(address, 'world.logical-time', branch => branch.store.store.logicalTime(address), false)
+  }
+
+  async advanceLogicalTime(
+    address: WorldAddress,
+    targetTime: number,
+    options?: { readonly resolveElapsed?: ElapsedDomainSettlement; readonly signal?: AbortSignal },
+  ): Promise<{ readonly fromTime: number; readonly toTime: number; readonly headSeq: number }> {
+    if (!Number.isSafeInteger(targetTime) || targetTime < 0) throw new RangeError('invalid logical time')
+    const { signal, resolveElapsed } = options ?? {}
+    signal?.throwIfAborted()
+    // 起止读数与推进一起排队，连续提交的推进请求各自取得对应的时间区间。
+    return this.#queueBranchWork(address, () =>
+      this.#integrityGuard(
+        address,
+        'world.advance-logical-time',
+        async branch => {
+          const { store, leases } = branch.store
+          const fromTime = store.logicalTime(address)
+          await advanceLogicalTime({ store, address, leases, signal }, targetTime, resolveElapsed)
+          const { headSeq } = store.head(address)
+          return { fromTime, toTime: store.logicalTime(address, headSeq), headSeq }
+        },
+        'ordered',
+      ),
+    )
+  }
+
   /** Current player options use the same Rulebook candidate snapshot as command interpretation. */
   async playerAffordancesForPrincipal(
     address: WorldAddress,
@@ -1450,7 +1483,7 @@ export class WorldApplication {
 
   async #finishClose(scopeClosings: readonly Promise<void>[]): Promise<void> {
     const pending = [...this.#branches.values()].map(slot => slot.pending)
-    await Promise.allSettled(this.#inputTails.values())
+    await Promise.allSettled(this.#branchWorkTails.values())
     this.#branches.clear()
     const [scopeResults, branchResults] = await Promise.all([
       Promise.allSettled(scopeClosings),

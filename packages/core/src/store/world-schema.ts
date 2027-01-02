@@ -1,8 +1,8 @@
 import { EXTERNAL_ACTION_INDEXES, EXTERNAL_ACTION_SCHEMA } from './external-action-ledger.ts'
 import { supportsNoticeSchema } from './notice-prefix.ts'
-import type { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync } from 'node:sqlite'
 import { ACTIVE_INPUT_INDEX, PLAYER_INPUT_SCHEMA, PLAYER_INPUT_FAULT_SCHEMA } from './player-input-schema.ts'
-import { openMigratedDatabase, WORLD_APPLICATION_ID } from './sqlite.ts'
+import { openMigratedDatabase, readPragmaInteger, sqliteFilePath, WORLD_APPLICATION_ID } from './sqlite.ts'
 
 /**
  * The world database schema as forward-only migrations. Each constant is the SQL one version added;
@@ -518,7 +518,14 @@ DROP TABLE world_reaction_waves;
 DROP TABLE world_reaction_cycles;
 `
 
-export const WORLD_SCHEMA_VERSION = 22
+export const WORLD_SCHEMA_VERSION = 23
+const EXTERNAL_ACTION_CONFLICT_RESOURCES_SCHEMA =
+  'ALTER TABLE external_action_intents ADD COLUMN conflict_resources_json TEXT;'
+
+function needsConflictResources(db: DatabaseSync): boolean {
+  const columns = db.prepare('PRAGMA table_info(external_action_intents)').all()
+  return columns.length > 0 && !columns.some(column => column.name === 'conflict_resources_json')
+}
 
 export function openWorldDatabase(path: string): DatabaseSync {
   const migrations = [
@@ -546,15 +553,28 @@ export function openWorldDatabase(path: string): DatabaseSync {
     { version: 19, sql: WORLD_REACTION_EVIDENCE_SCHEMA },
     { version: 20, sql: WORLD_RETIRE_REACTION_SCHEMA },
     { version: 21, sql: PLAYER_INPUT_FAULT_SCHEMA },
-    { version: WORLD_SCHEMA_VERSION, sql: EXTERNAL_ACTION_SCHEMA },
+    { version: 22, sql: EXTERNAL_ACTION_SCHEMA },
+    {
+      version: WORLD_SCHEMA_VERSION,
+      // 仅在迁移事务持有写锁时读取旧库。新建表已含该列，旧版本也可能已回填。
+      get sql() {
+        if (path === ':memory:' || path === '') return ''
+        const previous = new DatabaseSync(sqliteFilePath(path), { readOnly: true })
+        try {
+          return needsConflictResources(previous) ? EXTERNAL_ACTION_CONFLICT_RESOURCES_SCHEMA : ''
+        } finally {
+          previous.close()
+        }
+      },
+    },
   ]
   const db = openMigratedDatabase(path, WORLD_APPLICATION_ID, migrations, supportsNoticeSchema)
   try {
-    // Existing tagged experiment worlds are not renumbered. Their base tables still get the ledger.
-    if (
-      Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version) > WORLD_SCHEMA_VERSION
-    )
+    // 告示实验库保留原版本号，跳过常规迁移时也需补齐账本及其资源列。
+    if (readPragmaInteger(db, 'user_version') > WORLD_SCHEMA_VERSION) {
       db.exec(EXTERNAL_ACTION_SCHEMA)
+      if (needsConflictResources(db)) db.exec(EXTERNAL_ACTION_CONFLICT_RESOURCES_SCHEMA)
+    }
     // Index-only optimization: retain the same archive format and upgrade existing files on open.
     db.exec(
       ACTIVE_INPUT_INDEX +

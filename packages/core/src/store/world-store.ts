@@ -54,10 +54,12 @@ import { openWorldDatabase } from './world-schema.ts'
 import {
   acceptExternalTerminal,
   failExternalSettlement,
+  hasUnsettledExternalActions,
   listExternalActions,
   readExternalAction,
   reserveExternalAction,
   quarantinedExternalCapabilities,
+  quarantinedExternalResources,
   retryExternalSettlement,
   settleExternalAction,
   closeUnsettledInlineAction,
@@ -515,6 +517,12 @@ export class WorldStore {
   }
   quarantinedExternalCapabilities(address: WorldAddress): string[] {
     return quarantinedExternalCapabilities(this.#db, worldAddressKey(address), this.operationalNow())
+  }
+  quarantinedExternalResources(address: WorldAddress): Map<string, Set<string>> {
+    return quarantinedExternalResources(this.#db, worldAddressKey(address), this.operationalNow())
+  }
+  hasUnsettledExternalActions(address: WorldAddress): boolean {
+    return hasUnsettledExternalActions(this.#db, worldAddressKey(address))
   }
   externalActions(address: WorldAddress): ExternalActionEntry[] {
     return listExternalActions(this.#db, worldAddressKey(address))

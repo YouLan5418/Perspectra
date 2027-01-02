@@ -29,7 +29,12 @@ export {
   type BranchIntegrityReport,
   type CommittedRoundRecord,
 } from './world-store.ts'
-export { readExternalActionSummary } from './external-action-ledger.ts'
+export {
+  EXTERNAL_CAPABILITY_WILDCARD,
+  hasUnsettledExternalActions,
+  quarantinedExternalResources,
+  readExternalActionSummary,
+} from './external-action-ledger.ts'
 export type { ExternalActionEntry, ExternalActionIntent, ExternalSettlementCommit } from './external-action-ledger.ts'
 export {
   PLAYER_INPUT_TRANSITIONS,

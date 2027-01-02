@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS external_action_intents (
   terminal_json TEXT, fingerprint TEXT, terminal_source TEXT,
   settlement TEXT NOT NULL CHECK(settlement IN ('none', 'pending', 'settled', 'failed')),
   attempt INTEGER NOT NULL DEFAULT 0, error_code TEXT, conflicts INTEGER NOT NULL DEFAULT 0,
+  conflict_resources_json TEXT,
   PRIMARY KEY(address_key, action_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS external_action_circuit
@@ -56,6 +57,24 @@ export interface ExternalSettlementCommit {
   readonly fingerprint: string
 }
 
+export const EXTERNAL_CAPABILITY_WILDCARD = '*'
+
+function normalizeConflictResources(resources: readonly string[]): string[] {
+  if (!Array.isArray(resources) || resources.length < 1 || resources.length > 8)
+    throw new TypeError('invalid conflictResources length')
+  const unique = new Set<string>()
+  for (const resource of resources) {
+    if (typeof resource !== 'string' || !/^[a-z][a-z0-9:_-]{0,40}$/u.test(resource))
+      throw new TypeError('invalid conflictResources name')
+    unique.add(resource)
+  }
+  return [...unique].sort()
+}
+
+function readResources(json: string): string[] {
+  return normalizeConflictResources(parseWorldJson(json) as string[])
+}
+
 interface Row {
   action_id: string
   capability: string
@@ -69,6 +88,7 @@ interface Row {
   base_seq: number
   deadline_ms: number
   async_receipt: number
+  conflict_resources_json: string | null
   dispatch: ExternalActionEntry['dispatch']
   terminal_json: string | null
   fingerprint: string | null
@@ -91,6 +111,7 @@ const decode = (r: Row): ExternalActionEntry => ({
   baseSeq: r.base_seq,
   deadlineMs: r.deadline_ms,
   asyncReceipt: r.async_receipt === 1,
+  ...(r.conflict_resources_json == null ? {} : { conflictResources: readResources(r.conflict_resources_json) }),
   dispatch: r.dispatch,
   ...(r.terminal_json === null ? {} : { terminal: parseWorldJson(r.terminal_json) as WorldJsonObject }),
   ...(r.fingerprint === null ? {} : { fingerprint: r.fingerprint }),
@@ -133,6 +154,33 @@ export function quarantinedExternalCapabilities(db: DatabaseSync, key: string, n
       )
       .all(key, now) as { capability: string }[]
   ).map(row => row.capability)
+}
+
+export function quarantinedExternalResources(db: DatabaseSync, key: string, now: number): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>()
+  const rows = db
+    .prepare(
+      `SELECT capability, conflict_resources_json FROM external_action_intents
+       WHERE address_key=? AND ${quarantinePredicate} ORDER BY capability`,
+    )
+    .all(key, now) as Pick<Row, 'capability' | 'conflict_resources_json'>[]
+  for (const { capability, conflict_resources_json: json } of rows) {
+    const resources = result.get(capability) ?? new Set<string>()
+    if (json === null) resources.add(EXTERNAL_CAPABILITY_WILDCARD)
+    else for (const resource of readResources(json)) resources.add(resource)
+    result.set(capability, resources)
+  }
+  return result
+}
+
+/** 排空还要等待正常排队的动作和失败待处置的结算，范围比隔离更广。 */
+export function hasUnsettledExternalActions(db: DatabaseSync, key: string): boolean {
+  return !!db
+    .prepare(
+      `SELECT 1 FROM external_action_intents
+       WHERE address_key=? AND (dispatch <> 'terminal' OR settlement IN ('pending','failed')) LIMIT 1`,
+    )
+    .get(key)
 }
 
 type QuarantineReason = 'intent' | 'deadline-expired' | 'inline-pending'
@@ -201,23 +249,24 @@ export function reserveExternalAction(
   intent: ExternalActionIntent,
   now: number,
 ): boolean {
-  if (
-    readExternalAction(db, key, intent.actionId) ||
-    db
-      .prepare(
-        `
-    SELECT 1 FROM external_action_intents WHERE address_key=? AND capability=?
-    AND ${quarantinePredicate} LIMIT 1
-  `,
-      )
-      .get(key, intent.capability, now)
-  )
-    return false
+  const resources =
+    intent.conflictResources === undefined ? undefined : normalizeConflictResources(intent.conflictResources)
+  if (readExternalAction(db, key, intent.actionId)) return false
+  // 正常排队不占隔离资源。任一方省略声明时，保留旧账本的整能力隔离。
+  const isolated = db
+    .prepare(
+      `SELECT conflict_resources_json FROM external_action_intents
+       WHERE address_key=? AND capability=? AND ${quarantinePredicate}`,
+    )
+    .all(key, intent.capability, now) as Pick<Row, 'conflict_resources_json'>[]
+  for (const { conflict_resources_json: json } of isolated) {
+    if (!resources || json === null || readResources(json).some(resource => resources.includes(resource))) return false
+  }
   db.prepare(
     `
     INSERT INTO external_action_intents(address_key,action_id,capability,version,method,actor_id,operation,
-      activity_id,activity_revision,arguments_hash,base_seq,deadline_ms,async_receipt,dispatch,settlement)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'intent','none')
+      activity_id,activity_revision,arguments_hash,base_seq,deadline_ms,async_receipt,conflict_resources_json,dispatch,settlement)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'intent','none')
   `,
   ).run(
     key,
@@ -233,6 +282,7 @@ export function reserveExternalAction(
     intent.baseSeq,
     intent.deadlineMs,
     intent.asyncReceipt ? 1 : 0,
+    resources ? worldJsonText(resources) : null,
   )
   return true
 }
