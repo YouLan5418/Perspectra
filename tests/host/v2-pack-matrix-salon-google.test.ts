@@ -61,16 +61,14 @@ function salon(root: string) {
       .filter((id: string) => id !== room.locationId)
   })
   write(packPath, 'locations.json', rooms)
-  // 84bb86df 的 Host 只在基础包解析脚本。验证 Mod 独占脚本时，须将 gameplay.cjs 文件、
-  // assetFiles 对应条目和 scripts.gameplay 声明一起移到 collection，基础包不保留副本。
+  // Mod 扩展层独占 scripts/gameplay.cjs，基础包仅保留活动脚本，不保留玩法脚本副本。
   const manifest = read('worldpack.source.json')
   const games = ['scripts/activities/salon.js', 'scripts/activities/inquiry.js'] as const
   write(packPath, 'worldpack.source.json', {
     ...manifest,
     packId: 'pack:salon',
-    assetFiles: [...games, 'scripts/gameplay.cjs'],
+    assetFiles: [...games],
     plugins: { 'pack-scripts': {} },
-    scripts: { gameplay: { entry: 'scripts/gameplay.cjs', config: {} } },
   })
   const common = `
     const operation = (id, label) => ({
@@ -204,6 +202,8 @@ function salon(root: string) {
     packId: 'collection',
     packVersion: '1.0.0',
     entityFiles: ['entities.json'],
+    assetFiles: ['scripts/gameplay.cjs'],
+    scripts: { gameplay: { entry: 'scripts/gameplay.cjs', config: {} } },
     operationGrants: { characters: { 'character:player': { allow: ['salon:check'] } } },
   })
   const box = (id: string, open: boolean, parent?: string) => ({
@@ -228,7 +228,7 @@ function salon(root: string) {
     ],
   })
   write(
-    packPath,
+    mod,
     'scripts/gameplay.cjs',
     `
     module.exports = {
