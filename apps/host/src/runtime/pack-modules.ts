@@ -6,7 +6,12 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import type { RulebookResolution, RulebookResolutionContext } from '@perspectra/core/kernel'
+import {
+  worldFactOverlay,
+  type ObjectFact,
+  type RulebookResolution,
+  type RulebookResolutionContext,
+} from '@perspectra/core/kernel'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { parseEventWitnesses, worldEventType } from '@perspectra/sdk'
 import {
@@ -19,7 +24,7 @@ import {
   type CapabilitySession,
   type InboundObservationPolicy,
 } from '../host-capabilities.ts'
-import { activityProgress } from '@perspectra/core'
+import { activityProgress, deterministicEntityId, type PhysicalWriteAuthority } from '@perspectra/core'
 import { actorWorldView } from '../gameplay/world-view.ts'
 import type { ActivitiesRuntime } from './activities-runtime.ts'
 import type { CapabilityContextPolicy, CapabilityContextProof } from '@perspectra/sdk'
@@ -88,7 +93,11 @@ function mergeContexts(a: readonly CapabilityContextPolicy[] = [], b: readonly C
   if (combined.size > 8) throw new TypeError('Too many capability context slots')
   return [...combined.values()]
 }
-function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonly InboundObservationPolicy[] {
+function observationPolicies(
+  value: unknown,
+  pack: CompiledWorldPackV5,
+  characters: readonly string[],
+): readonly InboundObservationPolicy[] {
   if (!Array.isArray(value) || !value.length || value.length > 16)
     throw new TypeError('Expected 1–16 external observation policies')
   const types = new Set<string>()
@@ -96,8 +105,19 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
     const policy = object(entry),
       type = worldEventType(policy.type)
     const wakeCharacters = policy.wakeCharacters === undefined ? [] : policy.wakeCharacters
+    const privateRecipients =
+      policy.privateRecipients === undefined && policy.audience === 'private'
+        ? wakeCharacters
+        : policy.privateRecipients
     if (
-      Object.keys(policy).some(key => !['type', 'location', 'audience', 'wakeCharacters', 'idleWake'].includes(key)) ||
+      Object.keys(policy).some(
+        key => !['type', 'location', 'audience', 'wakeCharacters', 'idleWake', 'privateRecipients'].includes(key),
+      ) ||
+      (privateRecipients !== undefined &&
+        (!Array.isArray(privateRecipients) ||
+          !privateRecipients.length ||
+          new Set(privateRecipients).size !== privateRecipients.length ||
+          !privateRecipients.every(id => typeof id === 'string' && characters.includes(id)))) ||
       typeof policy.location !== 'string' ||
       !pack.content.locations.some(location => location.locationId === policy.location) ||
       !Array.isArray(wakeCharacters) ||
@@ -114,15 +134,20 @@ function observationPolicies(value: unknown, pack: CompiledWorldPackV5): readonl
     return {
       type,
       location: policy.location,
-      witnesses: parseEventWitnesses(
-        policy.audience === undefined ? 'scene' : policy.audience,
-        pack.content.entities.map(entity => entity.entityId),
-      ),
+      ...(privateRecipients === undefined ? {} : { privateRecipients: privateRecipients as string[] }),
+      witnesses:
+        policy.audience === 'private'
+          ? []
+          : parseEventWitnesses(
+              policy.audience === undefined ? 'scene' : policy.audience,
+              pack.content.entities.map(entity => entity.entityId),
+            ),
       wakeCharacters: wakeCharacters as string[],
       ...(policy.idleWake === true ? { idleWake: true } : {}),
     }
   })
 }
+const receiptLists = ['createTemplates', 'containers', 'removeTemplates', 'componentKeys'] as const
 function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
   if (!Array.isArray(value) || !value.length || value.length > 16)
     throw new TypeError('Expected 1–16 async receipt policies')
@@ -131,12 +156,38 @@ function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
     .map(entry => {
       const row = object(entry),
         method = row.method
+      const permissions: Partial<Record<(typeof receiptLists)[number], string[]>> = {}
+      for (const key of receiptLists) {
+        const list = row[key]
+        if (list === undefined) continue
+        if (
+          row.onReceipt !== true ||
+          !Array.isArray(list) ||
+          list.length > 32 ||
+          new Set(list).size !== list.length ||
+          !list.every(
+            id =>
+              name(id) || (key === 'containers' && typeof id === 'string' && /^entity:[a-z0-9_-]{1,120}$/u.test(id)),
+          )
+        )
+          throw new TypeError('Invalid async receipt permission: ' + key)
+        permissions[key] = list as string[]
+      }
       if (
+        (row.allowMoveActors !== undefined && (row.onReceipt !== true || typeof row.allowMoveActors !== 'boolean')) ||
         Object.keys(row).some(
           key =>
-            !['method', 'wakeCharacter', 'idleWake', 'deadlineMs', 'dataSchema', 'onReceipt', 'activityPoint'].includes(
-              key,
-            ),
+            ![
+              'method',
+              'wakeCharacter',
+              'idleWake',
+              'deadlineMs',
+              'dataSchema',
+              'onReceipt',
+              'activityPoint',
+              'allowMoveActors',
+              ...receiptLists,
+            ].includes(key),
         ) ||
         typeof method !== 'string' ||
         !name(method) ||
@@ -158,6 +209,8 @@ function asyncReceiptPolicies(value: unknown): readonly AsyncReceiptPolicy[] {
       if (dataSchema) new Ajv({ strict: true }).compile(dataSchema)
       return {
         method,
+        ...permissions,
+        ...(row.allowMoveActors === undefined ? {} : { allowMoveActors: row.allowMoveActors }),
         wakeCharacter: row.wakeCharacter === true,
         ...(row.idleWake === true ? { idleWake: true } : {}),
         ...(row.onReceipt === true ? { onReceipt: true } : {}),
@@ -208,6 +261,184 @@ interface ExternalAction {
   module: Module
   action: WorldJsonObject
   localId: string
+}
+
+function receiptRows(value: unknown, limit: number): WorldJsonObject[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > limit) throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+  return value.map(object)
+}
+
+function receiptFields(row: WorldJsonObject, keys: readonly string[]) {
+  if (Object.keys(row).some(key => !keys.includes(key))) throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+}
+
+function receiptText(value: unknown, limit = 256): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > limit)
+    throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+  return value
+}
+
+/** 只将作者钩子返回的白名单字段映射为草稿。候选索引包含本批变化，失败时整批丢弃。 */
+function semanticReceipt(
+  snapshot: WorldRoundSnapshot,
+  entry: ExternalActionEntry,
+  module: Module,
+  policy: AsyncReceiptPolicy,
+  result: WorldJsonObject,
+  events: WorldEventDraft[],
+) {
+  const { capability, actionId, actorId, operation } = entry
+  const source = { characterId: actorId, interactionId: actionId, sourceModuleId: module.id }
+  const writeAuthority: PhysicalWriteAuthority = {
+    ...(policy.createTemplates && { createTemplates: new Set(policy.createTemplates) }),
+    ...(policy.containers && { containers: new Set(policy.containers) }),
+    ...(policy.removeTemplates && { removeTemplates: new Set(policy.removeTemplates) }),
+  }
+  const facts = worldFactOverlay(snapshot.events)
+  const append = (eventType: string, data: WorldJsonObject) => {
+    const draft = { eventType, eventVersion: 1, data }
+    facts.step(draft)
+    events.push(draft)
+  }
+  const resolveEntity = (id: unknown, externalId: unknown) => {
+    if ((id === undefined) === (externalId === undefined)) throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+    const entity =
+      externalId === undefined
+        ? facts.object(receiptText(id))
+        : facts.objectByExternalRef(capability, receiptText(externalId))
+    if (!entity) throw new TypeError('EXTERNAL_RECEIPT_ENTITY_NOT_LIVE')
+    return entity
+  }
+  const containerAllowed = (entity: ObjectFact) =>
+    writeAuthority.containers?.has(entity.entityId) ||
+    (entity.templateId && writeAuthority.containers?.has(entity.templateId))
+  const parentFor = (value: unknown) => {
+    const parent = object(value)
+    receiptFields(parent, ['kind', 'id'])
+    const id = receiptText(parent.id)
+    if (parent.kind === 'entity') {
+      const container = facts.object(id)
+      if (!container?.access?.open || !containerAllowed(container))
+        throw new TypeError('EXTERNAL_RECEIPT_CONTAINER_DENIED')
+    } else if (parent.kind === 'character') {
+      if (!module.characters.includes(id)) throw new TypeError('EXTERNAL_RECEIPT_CHARACTER_DENIED')
+    } else if (parent.kind !== 'location' || !snapshot.manifest.locations.some(row => row.locationId === id))
+      throw new TypeError('EXTERNAL_RECEIPT_INVALID_PARENT')
+    return parent
+  }
+  for (const row of receiptRows(result.objects, 8)) {
+    if (row.op === 'create') {
+      receiptFields(row, ['op', 'externalId', 'templateId', 'parent', 'name', 'appearance', 'access'])
+      const externalId = receiptText(row.externalId)
+      const templateId = receiptText(row.templateId)
+      const template = snapshot.manifest.entityTemplates?.find(t => t.templateId === templateId)
+      if (!template || !writeAuthority.createTemplates?.has(templateId))
+        throw new TypeError('EXTERNAL_RECEIPT_TEMPLATE_DENIED')
+      // 外部标识的生命周期跨越多次行动，墓碑也占用该标识。
+      if (facts.hasExternalRef(capability, externalId)) continue
+      const entityId = deterministicEntityId({
+        actionId: `${actionId}:ext:${capability}:${externalId}`,
+        ordinal: 0,
+        sourceModuleId: module.id,
+      })
+      const name = row.name === undefined ? template.name : receiptText(row.name)
+      const access = row.access === undefined ? template.access : object(row.access)
+      append('entity.created', {
+        ...source,
+        entityId,
+        templateId,
+        externalRef: { capability, externalId },
+        parent: parentFor(row.parent),
+        kind: receiptText(row.appearance === undefined ? template.kind : row.appearance, 500),
+        ...(name === undefined ? {} : { name }),
+        ...(access === undefined ? {} : { access }),
+      })
+      continue
+    }
+    const entity = resolveEntity(row.entityId, row.externalId)
+    const { entityId, templateId, access } = entity
+    const fromParent = { ...entity.parent }
+    const common = ['op', 'entityId', 'externalId']
+    if (row.op === 'set-access') {
+      receiptFields(row, [...common, 'open'])
+      if (!access || !containerAllowed(entity) || typeof row.open !== 'boolean')
+        throw new TypeError('EXTERNAL_RECEIPT_CONTAINER_DENIED')
+      if (access.open !== row.open)
+        append('entity.access-changed', { ...source, entityId, fromOpen: access.open, toOpen: row.open })
+    } else if (row.op === 'remove') {
+      receiptFields(row, common)
+      if (
+        !templateId ||
+        !writeAuthority.removeTemplates?.has(templateId) ||
+        facts.childrenOf({ kind: 'entity', id: entityId }).length
+      )
+        throw new TypeError('EXTERNAL_RECEIPT_REMOVE_DENIED')
+      append('entity.removed', { ...source, entityId, fromParent })
+    } else if (row.op === 'reparent') {
+      receiptFields(row, [...common, 'parent'])
+      if (!templateId || !writeAuthority.createTemplates?.has(templateId))
+        throw new TypeError('EXTERNAL_RECEIPT_TEMPLATE_DENIED')
+      if (fromParent.kind === 'entity') parentFor(fromParent)
+      const toParent = parentFor(row.parent)
+      if (fromParent.kind !== toParent.kind || fromParent.id !== toParent.id)
+        append('entity.reparented', { ...source, entityId, fromParent, toParent })
+    } else throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+  }
+  const changes: WorldJsonObject[] = []
+  const reveals: WorldJsonObject[] = []
+  for (const row of receiptRows(result.components, 16)) {
+    receiptFields(row, ['target', 'key', 'value', 'reveals'])
+    const key = receiptText(row.key)
+    if (!policy.componentKeys?.includes(key) || row.value === undefined)
+      throw new TypeError('EXTERNAL_RECEIPT_COMPONENT_DENIED')
+    const target = object(row.target)
+    receiptFields(target, ['kind', 'id', 'externalId'])
+    const { kind } = target
+    if (
+      kind !== 'entity' &&
+      (kind !== 'location' ||
+        target.externalId !== undefined ||
+        !snapshot.manifest.locations.some(location => location.locationId === target.id))
+    )
+      throw new TypeError('EXTERNAL_RECEIPT_INVALID_TARGET')
+    const id = kind === 'entity' ? resolveEntity(target.id, target.externalId).entityId : receiptText(target.id)
+    const change = { target: { kind, id }, key, value: row.value }
+    changes.push(change)
+    if (row.reveals === undefined) continue
+    if (!Array.isArray(row.reveals) || row.reveals.length + reveals.length > 64)
+      throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
+    for (const observerId of row.reveals) {
+      if (typeof observerId !== 'string' || !module.characters.includes(observerId))
+        throw new TypeError('EXTERNAL_RECEIPT_REVEAL_DENIED')
+      reveals.push({ ...change, observerId })
+    }
+  }
+  if (changes.length)
+    append('component.updated', {
+      source: { kind: 'receipt', actionId, operation, actorId, moduleId: module.id },
+      changes,
+      reveals,
+    })
+  const allowedMovers = new Set<string>()
+  for (const row of receiptRows(result.moves, 8)) {
+    receiptFields(row, ['characterId', 'toLocationId'])
+    const characterId = row.characterId === undefined ? actorId : receiptText(row.characterId)
+    const toLocationId = receiptText(row.toLocationId)
+    if (
+      !policy.allowMoveActors ||
+      !module.characters.includes(characterId) ||
+      !snapshot.manifest.locations.some(location => location.locationId === toLocationId)
+    )
+      throw new TypeError('EXTERNAL_RECEIPT_MOVE_DENIED')
+    const fromLocationId = facts.location(characterId) ?? null
+    if (fromLocationId === toLocationId) continue
+    const exits = snapshot.manifest.locations.find(location => location.locationId === fromLocationId)?.exits
+    if (exits && !exits.includes(toLocationId)) throw new TypeError('EXTERNAL_RECEIPT_EXIT_DENIED')
+    append('character.moved', { characterId, fromLocationId, toLocationId })
+    allowedMovers.add(characterId)
+  }
+  return { writeAuthority, allowedMovers }
 }
 export interface ExternalStatusInput {
   operation: string
@@ -352,7 +583,7 @@ export class PackModules {
               : { contexts: contextPolicies(requirement.contexts, module.characters) }),
             ...(requirement.observations === undefined
               ? {}
-              : { observations: observationPolicies(requirement.observations, pack) }),
+              : { observations: observationPolicies(requirement.observations, pack, module.characters) }),
             ...(requirement.asyncReceipts === undefined
               ? {}
               : { asyncReceipts: asyncReceiptPolicies(requirement.asyncReceipts) }),
@@ -472,10 +703,12 @@ export class PackModules {
   }
   /** Host-only live ledger query. Consumers receive no action IDs, actor IDs, receipt text, or payloads. */
   readQuarantinedCapabilities?: () => ReadonlySet<string>
+  readQuarantinedResources?: () => ReadonlyMap<string, ReadonlySet<string>>
   blockedWrites(actorId: string): { operations: ReadonlySet<string>; capabilities: ReadonlySet<string> } {
     const operations = new Set<string>(),
       capabilities = new Set<string>()
-    const quarantined = this.readQuarantinedCapabilities?.()
+    const resources = this.readQuarantinedResources?.()
+    const quarantined = resources ?? this.readQuarantinedCapabilities?.()
     if (!quarantined?.size || !this.session) return { operations, capabilities }
     for (const [operation, entry] of this.external) {
       const capability = String(entry.action.capability)
@@ -485,6 +718,11 @@ export class PackModules {
         this.session.method(capability, String(entry.action.method))?.spec.effect !== 'external'
       )
         continue
+      const blocked = resources?.get(capability)
+      if (blocked) {
+        const conflicts = this.session.methodConflictResources(capability, String(entry.action.method))
+        if (!blocked.size || (!blocked.has('*') && conflicts && !conflicts.some(id => blocked.has(id)))) continue
+      }
       operations.add(operation)
       capabilities.add(capability)
     }
@@ -562,7 +800,7 @@ export class PackModules {
     receipt: WorldJsonObject,
     providerPolicy: AsyncReceiptPolicy,
     activities?: ActivitiesRuntime,
-  ): { events: WorldEventDraft[]; allowedMovers?: readonly string[] } {
+  ): { events: WorldEventDraft[]; allowedMovers?: readonly string[]; writeAuthority?: PhysicalWriteAuthority } {
     if (!providerPolicy.onReceipt) return { events: [] }
     const action = this.external.get(entry.operation)
     const policy = this.receiptPolicy(entry)
@@ -590,9 +828,8 @@ export class PackModules {
     // Even status-only changes could otherwise apply a reward from a closed/replaced activity.
     if (entry.activityId !== undefined && !activity) throw new TypeError('EXTERNAL_RECEIPT_ACTIVITY_STALE')
     const result = object(evaluated.draft)
-    if (Object.keys(result).some(key => key !== 'status' && key !== 'activity'))
-      throw new TypeError('EXTERNAL_RECEIPT_INVALID_DRAFT')
-    const events =
+    receiptFields(result, ['status', 'activity', 'objects', 'components', 'moves'])
+    const events: WorldEventDraft[] =
       result.status === undefined
         ? []
         : [
@@ -605,7 +842,8 @@ export class PackModules {
               activity?.[0],
             ),
           ]
-    if (result.activity === undefined) return { events }
+    const { writeAuthority, allowedMovers } = semanticReceipt(snapshot, entry, action.module, policy, result, events)
+    if (result.activity === undefined) return { events, writeAuthority, allowedMovers: [...allowedMovers] }
     const next = object(result.activity)
     if (
       !activity ||
@@ -626,7 +864,11 @@ export class PackModules {
       next.data === undefined ? {} : object(next.data),
       events,
     )
-    return { events: [...events, ...adjudicated.events], allowedMovers: adjudicated.allowedMovers }
+    return {
+      events: [...events, ...adjudicated.events],
+      writeAuthority,
+      allowedMovers: [...new Set([...allowedMovers, ...adjudicated.allowedMovers])],
+    }
   }
   outcome(input: ExternalStatusInput): StagedCapabilityOutcome | undefined {
     return this.staged &&
@@ -726,6 +968,9 @@ export class PackModules {
               capability,
               method,
               version: installed!.version,
+              ...(installed?.spec.conflictResources?.length
+                ? { conflictResources: installed.spec.conflictResources }
+                : {}),
               actorId: input.actorId,
               operation: input.operation,
               baseSeq: input.asOfWorldSeq!,

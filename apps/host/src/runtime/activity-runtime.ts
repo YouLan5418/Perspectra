@@ -814,7 +814,11 @@ export class ActivityRuntime {
       world,
     ).events
     const derived = this.#bindings.native?.deriveActivityControl(events, characterId, operation, actionId, main) ?? []
-    return { events: [...main, ...derived], allowedMovers: state.participants }
+    // 回执按原始行动者校验，原生规则已授权的随行角色也须交给 Core 终审。
+    return {
+      events: [...main, ...derived],
+      allowedMovers: [...new Set([...state.participants, ...gameplayMovers(derived)])],
+    }
   }
 
   prepareAutomaticStep(

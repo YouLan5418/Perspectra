@@ -4,6 +4,9 @@ import { firstPackTimeCrossings } from './pack-time.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   activityProgress,
+  moveEffects,
+  otherMoverObservations,
+  SceneDecisionService,
   executeWorldRound,
   validateWorldRoundEffects,
   type WorldRoundEffects,
@@ -12,6 +15,7 @@ import {
 import { currentCharacterLifecycle, currentEntityState, readRuntimeManifest } from '@perspectra/core/kernel'
 import {
   WorldStore,
+  CharacterRuntimeAvailabilityService,
   WriterLeaseService,
   type NoticeReceipt,
   type ExternalActionEntry,
@@ -41,6 +45,7 @@ import {
 import { privateRequestText } from './external-action-reference.ts'
 import {
   playerRoundNumber,
+  brandId,
   type WorldAddress,
   type WorldEventDraft,
   type WorldJsonObject,
@@ -149,7 +154,7 @@ export class WorldEventRuntime {
       entry: ExternalActionEntry,
       receipt: WorldJsonObject,
       policy: AsyncReceiptPolicy,
-    ): Pick<WorldRoundEffects, 'events' | 'allowedMovers'>
+    ): Pick<WorldRoundEffects, 'events' | 'allowedMovers' | 'writeAuthority'>
   }
   private board = new NoticeBoard(() => this.store.revokedSources(this.address))
   private commissions = new NoticeCommissions(this.board)
@@ -311,15 +316,19 @@ export class WorldEventRuntime {
   }
   async submitExternalObservation(
     path: string,
-    capability: { readonly id: string; readonly version: string },
+    capability: { readonly id: string; readonly version: string; readonly characters?: readonly string[] },
     policy: InboundObservationPolicy,
     observation: CapabilityObservation,
     signal: AbortSignal,
   ): Promise<CapabilityObservationReceipt> {
     if (!this.active) return { admission: 'unavailable' }
-    const { id, type, text, stimulateCharacterIds } = observation
+    const { id, type, text, stimulateCharacterIds, privateRecipientId } = observation
     if (
-      Object.keys(observation).some(key => !['id', 'type', 'text', 'stimulateCharacterIds'].includes(key)) ||
+      Object.keys(observation).some(
+        key => !['id', 'type', 'text', 'stimulateCharacterIds', 'privateRecipientId'].includes(key),
+      ) ||
+      (privateRecipientId !== undefined &&
+        (typeof privateRecipientId !== 'string' || !privateRecipientId.trim() || privateRecipientId.length > 128)) ||
       typeof id !== 'string' ||
       !/^[A-Za-z0-9._:-]{1,96}$/.test(id) ||
       type !== policy.type ||
@@ -335,6 +344,16 @@ export class WorldEventRuntime {
     )
       throw new TypeError('Invalid external observation')
     const requested = [...new Set(stimulateCharacterIds ?? [])].sort()
+    if (privateRecipientId !== undefined) {
+      if (
+        !policy.privateRecipients?.includes(privateRecipientId) ||
+        (capability.characters && !capability.characters.includes(privateRecipientId)) ||
+        requested.some(id => id !== privateRecipientId)
+      )
+        throw new TypeError('Private observation recipient not authorized')
+    } else if (!policy.witnesses.length && policy.privateRecipients?.length) {
+      throw new TypeError('Private observation requires privateRecipientId')
+    }
     const receiptKey =
       'external-observation:' +
       observationHash([
@@ -345,7 +364,7 @@ export class WorldEventRuntime {
         capability.version,
         id,
       ])
-    const fingerprint = observationHash([type, text, requested])
+    const fingerprint = observationHash([type, text, requested, ...(privateRecipientId ? [privateRecipientId] : [])])
     const leases = new WriterLeaseService(path)
     try {
       const committed = await executeWorldRound(
@@ -368,7 +387,13 @@ export class WorldEventRuntime {
               throw new TypeError('Conflicting external observation ID')
             return undefined
           }
-          const recipients = witnesses(policy, snapshot)
+          if (
+            privateRecipientId &&
+            (!snapshot.manifest.characters.some(row => row.characterId === privateRecipientId) ||
+              currentCharacterLifecycle(snapshot.events, privateRecipientId) !== 'active')
+          )
+            throw new TypeError('Private observation requires an active character')
+          const recipients = privateRecipientId ? [privateRecipientId] : witnesses(policy, snapshot)
           const wakeRecipients = recipients.filter(
             recipient =>
               requested.includes(recipient) &&
@@ -562,6 +587,42 @@ export class WorldEventRuntime {
   async retryExternalSettlement(path: string, actionId: string, signal: AbortSignal) {
     return this.#ledgerReceipt(path, actionId, signal)
   }
+  // 活动结算点和语义回执共用同一次场景迁移，见证者只接收各自观察到的路段。
+  #receiptEvents(path: string, snapshot: WorldRoundSnapshot, occurrenceId: string, drafts: readonly WorldEventDraft[]) {
+    const events = [...drafts]
+    const lastMove = events.findLastIndex(event => event.eventType === 'character.moved')
+    if (lastMove < 0) return events
+    const availability = new CharacterRuntimeAvailabilityService(path)
+    try {
+      const scene = new SceneDecisionService(this.store, availability)
+      const { headSeq } = snapshot.head
+      const { moved, transitions } = moveEffects({
+        scene,
+        address: this.address,
+        events: snapshot.events,
+        headSeq,
+        drafts,
+      })
+      if (new Set(moved.map(row => row.characterId)).size !== moved.length)
+        throw new TypeError('EXTERNAL_RECEIPT_DUPLICATE_MOVER')
+      events.splice(lastMove + 1, 0, ...transitions)
+      const observations = otherMoverObservations({
+        scene,
+        address: this.address,
+        roundId: brandId(occurrenceId, 'InteractionRoundId'),
+        actionId: occurrenceId,
+        actorId: undefined,
+        moved,
+        before: { events: snapshot.events, asOfSeq: headSeq },
+        after: { events: [...snapshot.events, ...events], asOfSeq: headSeq + events.length },
+        playerBindings: [],
+        observationId: (mover, observer) => `${occurrenceId}:move:${mover}:${observer}`,
+      })
+      return [...events, ...observations.events]
+    } finally {
+      availability.close()
+    }
+  }
   async #ledgerReceipt(
     path: string,
     actionId: string,
@@ -671,7 +732,7 @@ export class WorldEventRuntime {
             )
             const effects: WorldRoundEffects = {
               events: [
-                ...(authored?.events ?? []),
+                ...this.#receiptEvents(path, snapshot, occurrenceId, authored?.events ?? []),
                 {
                   eventType: 'observation.upsert',
                   eventVersion: 1,
@@ -688,7 +749,9 @@ export class WorldEventRuntime {
                 },
               ],
               ...(authored?.allowedMovers ? { allowedMovers: authored.allowedMovers } : {}),
+              ...(authored?.writeAuthority ? { writeAuthority: authored.writeAuthority } : {}),
               authority: {
+                actorId: entry.actorId,
                 source: externalObservationSource,
                 packId: this.packId,
                 externalObservation: {
@@ -704,7 +767,7 @@ export class WorldEventRuntime {
               },
               externalSettlement,
             }
-            validateWorldRoundEffects(snapshot, effects)
+            validateWorldRoundEffects(snapshot, effects, entry.actorId)
             return effects
           } catch (error) {
             const code =

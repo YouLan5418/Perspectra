@@ -1,7 +1,7 @@
 import Ajv, { type ValidateFunction } from 'ajv'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { peripheralRegistration } from './peripheral-registration.ts'
-import type { WorldJsonObject } from '@perspectra/sdk/contracts'
+import { hashWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import type {
   CapabilitiesApi,
   CapabilityActionReceipt,
@@ -25,6 +25,38 @@ export type { CapabilityMethod, CapabilityOutcome, CapabilityProvider, Capabilit
 
 export const CAPABILITY_PENDING = 'HOST_CAPABILITY_PENDING'
 
+export function validConflictResources(effect: unknown, resources: unknown): boolean {
+  return (
+    resources === undefined ||
+    (effect === 'external' &&
+      Array.isArray(resources) &&
+      resources.length >= 1 &&
+      resources.length <= 8 &&
+      new Set(resources).size === resources.length &&
+      [...resources].every(id => typeof id === 'string' && /^[a-z][a-z0-9:_-]{0,40}$/u.test(id)))
+  )
+}
+
+interface CheckpointRecord {
+  readonly capability: string
+  readonly version: string
+  readonly checkpointId: string
+  readonly token: string
+  readonly digest: string
+}
+
+export function checkpointDigest(capability: string, version: string, checkpointId: string, token: string) {
+  if (
+    typeof checkpointId !== 'string' ||
+    !checkpointId.trim() ||
+    typeof token !== 'string' ||
+    !token.trim() ||
+    Buffer.byteLength(token) > 4096
+  )
+    throw new TypeError('Invalid external checkpoint')
+  return hashWorldJson('external-checkpoint/v1', { capability, version, checkpointId, token })
+}
+
 /** A pack's required capability has no installed provider; the world must not open. */
 export class MissingCapabilityError extends TypeError {
   constructor(readonly capability: string) {
@@ -36,6 +68,7 @@ export interface InboundObservationPolicy {
   readonly type: string
   readonly location: string
   readonly witnesses: readonly Witness[]
+  readonly privateRecipients?: readonly string[]
   readonly wakeCharacters: readonly string[]
   readonly idleWake?: boolean
 }
@@ -47,6 +80,11 @@ export interface AsyncReceiptPolicy {
   readonly dataSchema?: WorldJsonObject
   readonly onReceipt?: boolean
   readonly activityPoint?: string
+  readonly createTemplates?: readonly string[]
+  readonly containers?: readonly string[]
+  readonly removeTemplates?: readonly string[]
+  readonly allowMoveActors?: boolean
+  readonly componentKeys?: readonly string[]
 }
 export interface BoundReceiptSource {
   readonly id: string
@@ -60,7 +98,7 @@ export type CapabilityHostWorld = Omit<
 > & {
   readonly isCommittedExternalAction?: (source: BoundReceiptSource, actionId: string, activityId: string) => boolean
   readonly submitExternalObservation?: (
-    source: { readonly id: string; readonly version: string },
+    source: { readonly id: string; readonly version: string; readonly characters?: readonly string[] },
     policy: InboundObservationPolicy,
     observation: CapabilityObservation,
     signal: AbortSignal,
@@ -167,6 +205,7 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
       !provider.version ||
       provider.version.length > 80 ||
       typeof provider.open !== 'function' ||
+      (provider.supportsCheckpoint !== undefined && typeof provider.supportsCheckpoint !== 'boolean') ||
       !Object.keys(provider.methods).length
     )
       throw new TypeError('Invalid capability provider')
@@ -177,6 +216,7 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
       if (
         !/^[a-z][a-z0-9-]{0,40}$/u.test(name) ||
         !['read', 'external'].includes(method.effect) ||
+        !validConflictResources(method.effect, method.conflictResources) ||
         (method.reservationOnly !== undefined && (method.effect !== 'external' || method.reservationOnly !== true)) ||
         method.arguments.type !== 'object' ||
         (method.timeoutMs !== undefined &&
@@ -193,7 +233,12 @@ export class HostCapabilities extends Service implements CapabilityCatalog, Capa
     }
   }
   readonly list = () =>
-    [...this.providers.values()].map(({ id, version, methods }) => ({ id, version, methods: structuredClone(methods) }))
+    [...this.providers.values()].map(({ id, version, methods, supportsCheckpoint }) => ({
+      id,
+      version,
+      methods: structuredClone(methods),
+      ...(supportsCheckpoint === true ? { supportsCheckpoint } : {}),
+    }))
   readonly attach = async (
     world: CapabilityHostWorld,
     requirements: readonly CapabilityRequirement[],
@@ -251,7 +296,8 @@ export class CapabilitySession {
   >()
   private readonly lifetime = new AbortController()
   private closed = false
-  private external = false
+  // 卸载设备后仍保留其外部写历史，不能因绑定消失而误判可恢复。
+  private readonly external = new Set<string>()
   private readonly active = new Set<AbortController>()
   private opening: string | undefined
   private closing?: Promise<void>
@@ -311,7 +357,7 @@ export class CapabilitySession {
                   const policy = policies.get(observation?.type)
                   if (!policy) throw new TypeError('Observation type is not bound to this capability')
                   return submit(
-                    { id: requirement.id, version: requirement.version },
+                    { id: requirement.id, version: requirement.version, characters },
                     policy,
                     observation,
                     AbortSignal.any([session.lifetime.signal, lifetime.signal, ...(signal ? [signal] : [])]),
@@ -385,8 +431,8 @@ export class CapabilitySession {
         session.lifetime.signal.throwIfAborted()
         session.opening = undefined
         // An offline write provider does not make its past external state rewindable.
-        session.external ||=
-          policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external')
+        if (policies.size > 0 || Object.values(provider.methods).some(method => method.effect === 'external'))
+          session.external.add(provider.id)
       }
       return session
     } catch (error) {
@@ -395,7 +441,84 @@ export class CapabilitySession {
     }
   }
   get externalEffects(): boolean {
-    return this.external
+    return this.external.size > 0
+  }
+  methodConflictResources(id: string, method: string): readonly string[] | undefined {
+    return this.method(id, method)?.spec.conflictResources
+  }
+  private checkpointBinding(id: string) {
+    const binding = this.bindings.get(id)
+    if (this.closed || !binding || binding.lifetime.signal.aborted || binding.provider.supportsCheckpoint !== true)
+      return
+    const { service, provider, lifetime } = binding
+    const checkpoint = service.checkpoint
+    if (
+      !checkpoint ||
+      typeof checkpoint.capture !== 'function' ||
+      typeof checkpoint.restore !== 'function' ||
+      service.availability?.() === 'offline' ||
+      ('available' in checkpoint && checkpoint.available === false)
+    )
+      return
+    return { capability: id, version: provider.version, checkpoint, lifetime }
+  }
+  /** 无外部写设备时为真。任一写设备（含入站观察）卸载、离线或缺少钩子时禁止协同恢复。 */
+  get allExternalCheckpointCapable(): boolean {
+    return [...this.external].every(id => !!this.checkpointBinding(id))
+  }
+  private checkpointBindings(signal?: AbortSignal) {
+    if (this.closed) throw new Error('Capability session is closed')
+    signal?.throwIfAborted()
+    return [...this.external].sort().map(id => {
+      const binding = this.checkpointBinding(id)
+      if (!binding) throw new Error('External checkpoint unavailable: ' + id)
+      const abort = AbortSignal.any([this.lifetime.signal, binding.lifetime.signal, ...(signal ? [signal] : [])])
+      return { ...binding, abort }
+    })
+  }
+  async captureCheckpoints(checkpointId: string, signal?: AbortSignal) {
+    if (typeof checkpointId !== 'string' || !checkpointId.trim()) throw new TypeError('Invalid external checkpoint')
+    const records = []
+    for (const { capability, version, checkpoint, abort } of this.checkpointBindings(signal)) {
+      abort.throwIfAborted()
+      const { token, digest } = await checkpoint.capture(checkpointId, abort)
+      abort.throwIfAborted()
+      if (digest !== undefined && (typeof digest !== 'string' || !digest.trim()))
+        throw new TypeError('Invalid provider checkpoint digest')
+      records.push({
+        capability,
+        version,
+        checkpointId,
+        token,
+        digest: checkpointDigest(capability, version, checkpointId, token),
+        capturedAt: new Date().toISOString(),
+      })
+    }
+    if (!this.allExternalCheckpointCapable) throw new Error('External checkpoint unavailable')
+    return records
+  }
+  async restoreCheckpoints(records: readonly CheckpointRecord[], signal?: AbortSignal) {
+    const bindings = this.checkpointBindings(signal)
+    if (records.length !== bindings.length) throw new TypeError('External checkpoint set mismatch')
+    const byId = new Map(records.map(record => [record.capability, record]))
+    // 所有记录先完整核验，避免遇到坏记录时前面的设备已经回退。
+    const plan = bindings.map(({ capability, version, checkpoint, abort }) => {
+      const record = byId.get(capability)
+      if (
+        !record ||
+        record.version !== version ||
+        record.checkpointId !== records[0]?.checkpointId ||
+        record.digest !== checkpointDigest(capability, version, record.checkpointId, record.token)
+      )
+        throw new TypeError('External checkpoint mismatch')
+      return { checkpoint, abort, checkpointId: record.checkpointId, token: record.token, digest: record.digest }
+    })
+    for (const { checkpoint, abort, checkpointId, token, digest } of plan) {
+      abort.throwIfAborted()
+      await checkpoint.restore(checkpointId, token, digest, abort)
+      abort.throwIfAborted()
+    }
+    if (!this.allExternalCheckpointCapable) throw new Error('External checkpoint unavailable')
   }
   receiptPolicy(id: string, method: string): { version: string; policy: AsyncReceiptPolicy } | undefined {
     const binding = this.bindings.get(id),

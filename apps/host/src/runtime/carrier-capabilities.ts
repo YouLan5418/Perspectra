@@ -11,6 +11,7 @@ import type {
 } from '@perspectra/sdk'
 import type { WorldJsonObject, WorldJsonValue } from '@perspectra/sdk/contracts'
 import { CarrierContext } from './carrier-context.ts'
+import { checkpointDigest, validConflictResources } from '../host-capabilities.ts'
 
 type RecordValue = Record<string, unknown>
 export type CarrierDeviceScope = Readonly<{ tenantId: string; worldId: string; branchId: string; worldVersion: string }>
@@ -49,7 +50,8 @@ export function carrierDefinitions(value: unknown): readonly CapabilityListing[]
   return value.map(entry => {
     if (
       !object(entry) ||
-      !keys(entry, ['id', 'version', 'methods']) ||
+      !keys(entry, ['id', 'version', 'methods', 'supportsCheckpoint']) ||
+      (entry.supportsCheckpoint !== undefined && typeof entry.supportsCheckpoint !== 'boolean') ||
       typeof entry.id !== 'string' ||
       !capabilityName.test(entry.id) ||
       ids.has(entry.id) ||
@@ -66,7 +68,8 @@ export function carrierDefinitions(value: unknown): readonly CapabilityListing[]
         if (
           !capabilityName.test(name) ||
           !object(spec) ||
-          !keys(spec, ['effect', 'arguments', 'result', 'timeoutMs']) ||
+          !keys(spec, ['effect', 'arguments', 'result', 'timeoutMs', 'conflictResources']) ||
+          !validConflictResources(spec.effect, spec.conflictResources) ||
           (spec.effect !== 'read' && spec.effect !== 'external') ||
           !object(spec.arguments) ||
           spec.arguments.type !== 'object' ||
@@ -81,7 +84,12 @@ export function carrierDefinitions(value: unknown): readonly CapabilityListing[]
         return [name, structuredClone(spec) as unknown as CapabilityMethod]
       }),
     )
-    return { id: entry.id, version: entry.version, methods }
+    return {
+      id: entry.id,
+      version: entry.version,
+      methods,
+      ...(entry.supportsCheckpoint === true ? { supportsCheckpoint: true } : {}),
+    }
   })
 }
 const identity = ({ id, version }: CapabilityListing) => id + '@' + version
@@ -97,6 +105,7 @@ export class CarrierDevices {
   readonly #definitions: Map<string, CapabilityListing>
   readonly #bindings = new Map<string, Set<BoundDevice>>()
   readonly #pending = new Map<string, Pending>()
+  readonly #checkpoints = new Map<string, { connection: Connection; finish(frame?: RecordValue): void }>()
   #connection: Connection | undefined
 
   constructor(definitions: readonly CapabilityListing[]) {
@@ -112,7 +121,35 @@ export class CarrierDevices {
         const bindings = this.#bindings.get(deviceScope) ?? new Set<BoundDevice>()
         bindings.add(device)
         this.#bindings.set(deviceScope, bindings)
+        const connected = () => this.#checkpointConnection(device) !== undefined
         return {
+          ...(definition.supportsCheckpoint
+            ? {
+                checkpoint: {
+                  // 世界先挂载、设备后配对，连接状态仅影响检查点就绪性。
+                  get available() {
+                    return connected()
+                  },
+                  capture: async (checkpointId: string, signal: AbortSignal) => {
+                    const frame = await this.#checkpoint(device, checkpointId, signal)
+                    if (
+                      typeof frame.token !== 'string' ||
+                      (frame.digest !== undefined && (typeof frame.digest !== 'string' || !frame.digest.trim()))
+                    )
+                      throw new TypeError('Invalid Carrier checkpoint')
+                    return {
+                      token: frame.token,
+                      digest: checkpointDigest(definition.id, definition.version, checkpointId, frame.token),
+                    }
+                  },
+                  restore: async (checkpointId: string, token: string, digest: string, signal: AbortSignal) => {
+                    if (digest !== checkpointDigest(definition.id, definition.version, checkpointId, token))
+                      throw new TypeError('Invalid Carrier checkpoint digest')
+                    await this.#checkpoint(device, checkpointId, signal, token)
+                  },
+                },
+              }
+            : {}),
           invoke: (method, args, actorId, signal, actionId, expectedContext) =>
             this.#invoke(device, method, args, actorId, signal, actionId, expectedContext),
           readContext: (key, actorId, activityId) => {
@@ -162,6 +199,7 @@ export class CarrierDevices {
       return { id, version, registered: true, online: !!device, ...(device ? { deviceScope } : {}), ...menu }
     })
     const connection = { life, currentScope, send, pairs: paired, inbound: 0, executionAllowed, contextAllowed }
+    for (const pending of this.#checkpoints.values()) pending.finish()
     this.#connection = connection
     life.addEventListener(
       'abort',
@@ -201,6 +239,72 @@ export class CarrierDevices {
       device.deviceScope === deviceToken(scope, device.definition) &&
       this.#bindings.get(device.deviceScope)?.size === 1
     )
+  }
+
+  #checkpointConnection(device: BoundDevice) {
+    const connection = this.#connection
+    return connection?.executionAllowed &&
+      connection.pairs.get(identity(device.definition))?.life === device.life &&
+      this.#usable(connection, device)
+      ? connection
+      : undefined
+  }
+
+  async #checkpoint(device: BoundDevice, checkpointId: string, signal: AbortSignal, token?: string) {
+    const connection = this.#checkpointConnection(device)
+    if (!connection || this.#checkpoints.size >= 32 || !checkpointId.trim())
+      throw new Error('Carrier checkpoint unavailable')
+    const { id: capabilityId, version } = device.definition
+    const id = randomUUID()
+    const type = token === undefined ? 'capability.checkpoint_capture' : 'capability.checkpoint_restore'
+    const abort = AbortSignal.any([signal, connection.life, device.life.signal, AbortSignal.timeout(10_000)])
+    abort.throwIfAborted()
+    return new Promise<RecordValue>((resolve, reject) => {
+      const onAbort = () => finish()
+      const finish = (frame?: RecordValue) => {
+        if (!this.#checkpoints.delete(id)) return
+        abort.removeEventListener('abort', onAbort)
+        if (
+          !frame ||
+          this.#checkpointConnection(device) !== connection ||
+          frame.type !== type + 'd' ||
+          frame.capabilityId !== capabilityId ||
+          frame.version !== version ||
+          frame.deviceScope !== device.deviceScope ||
+          (frame.checkpointId !== undefined && frame.checkpointId !== checkpointId) ||
+          !keys(frame, [
+            'type',
+            'id',
+            'capabilityId',
+            'version',
+            'deviceScope',
+            'checkpointId',
+            ...(token === undefined ? ['token', 'digest'] : ['ok']),
+          ]) ||
+          (token !== undefined && frame.ok !== true)
+        )
+          reject(new Error('Carrier checkpoint failed'))
+        else resolve(frame)
+      }
+      this.#checkpoints.set(id, { connection, finish })
+      abort.addEventListener('abort', onAbort, { once: true })
+      try {
+        if (
+          !connection.send({
+            type,
+            id,
+            capabilityId,
+            version,
+            deviceScope: device.deviceScope,
+            checkpointId,
+            ...(token === undefined ? {} : { token }),
+          })
+        )
+          finish()
+      } catch {
+        finish()
+      }
+    })
   }
 
   #invoke(
@@ -272,6 +376,12 @@ export class CarrierDevices {
 
   #receive(connection: Connection, frame: RecordValue): boolean {
     const { type, id, capabilityId, version, deviceScope } = frame
+    const checkpoint = typeof id === 'string' ? this.#checkpoints.get(id) : undefined
+    if (checkpoint?.connection === connection) {
+      checkpoint.finish(frame)
+      return true
+    }
+    if (type === 'capability.checkpoint_captured' || type === 'capability.checkpoint_restored') return true
     if (
       ![
         'capability.result',
@@ -381,7 +491,7 @@ export class CarrierDevices {
         if (
           !keys(frame, ['type', 'id', 'capabilityId', 'version', 'deviceScope', 'observation']) ||
           !object(input) ||
-          !keys(input, ['id', 'type', 'text', 'stimulateCharacterIds'])
+          !keys(input, ['id', 'type', 'text', 'stimulateCharacterIds', 'privateRecipientId'])
         )
           return reply({ admission: 'unavailable' })
         return reply(
