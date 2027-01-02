@@ -1,7 +1,26 @@
 import { assertStoryPosition, readStoryPosition, savedStoryPrefix, storyParent } from './story-position.ts'
+import {
+  clearPendingRestoreCheckpoints,
+  EXTERNAL_CHECKPOINTS_FILE,
+  readExternalCheckpoints,
+  RESTORE_CHECKPOINTS_FILE,
+  writeExternalCheckpoints,
+  type ExternalCheckpointRecord,
+} from './external-checkpoints.ts'
+import {
+  assertExternalHistoryPaired,
+  hasUnsettledExternalActions,
+  unpairedExternalHistory,
+} from './external-history.ts'
 import { assertSettled, readRevisionHead } from './tail-storage.ts'
 import { isRevisionHash } from './runtime/revision-store.ts'
-import { sqliteFilePath, type NoticeCursor } from '@perspectra/core/store'
+import {
+  assertNoticeCursor,
+  noticeCursorAt,
+  noticeStorageEnabled,
+  sqliteFilePath,
+  type NoticeCursor,
+} from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -58,6 +77,7 @@ const NODE_FILES = [
   'memory-aliases.json',
   'core-memory.json',
   PLUGIN_SET_FILE,
+  EXTERNAL_CHECKPOINTS_FILE,
 ] as const
 export function readStoryNodes(directory: string): StoryNode[] {
   const root = join(directory, 'story-nodes')
@@ -93,7 +113,27 @@ export function readStoryNodes(directory: string): StoryNode[] {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
 }
 
-/** Caller holds the runtime input gate; all foreground and memory writers have stopped. */
+/** 仅用于已通过目录配对的快照。readStoryPosition 的裸连接检查会拒绝所有外部写入，
+ * 此处仍须校验唯一分支、父节点告示前缀和当前游标。 */
+function checkpointPosition(db: DatabaseSync, expectedKey?: string, parent?: StoryNode) {
+  const heads = db.prepare('SELECT address_key, head_seq, tick FROM heads').all()
+  if (heads.length !== 1) throw new Error('故事节点需要唯一世界分支。')
+  const key = String(heads[0]!.address_key)
+  const headSeq = Number(heads[0]!.head_seq)
+  const tick = Number(heads[0]!.tick)
+  if (expectedKey !== undefined && expectedKey !== key) throw new Error('故事节点的世界分支不一致。')
+  if (!noticeStorageEnabled(db)) {
+    if (parent?.noticeCursor) throw new Error('子节点缺少父节点的告示存档格式。')
+    return { headSeq, tick }
+  }
+  if (parent) {
+    const cut = noticeCursorAt(db, key, parent.headSeq, parent.noticeCursor?.metadataSeq ?? 0)
+    if (parent.noticeCursor !== undefined) assertNoticeCursor(parent.noticeCursor, cut)
+  }
+  return { headSeq, tick, noticeCursor: noticeCursorAt(db, key, headSeq) }
+}
+
+/** 调用方已关闭输入并停写，快照只接受本次采集的检查点。 */
 export async function saveStoryNode(
   directory: string,
   address: WorldAddress,
@@ -105,6 +145,7 @@ export async function saveStoryNode(
   coreMemory: unknown = {},
   memoryProvider?: string,
   pluginSet?: PluginSetRecord,
+  externalCheckpoints?: readonly ExternalCheckpointRecord[],
 ): Promise<StoryNode> {
   if (!title.trim() || title.length > 80) throw new TypeError('节点名称须为 1 至 80 个字符。')
   const root = join(logicalDirectory, 'story-nodes'),
@@ -117,18 +158,30 @@ export async function saveStoryNode(
   try {
     const key = worldAddressKey(address)
     const message = '世界尚未静止，请完成当前输入与角色反应后保存。'
-    assertSettled(directory, address, message)
+    const coordinated = !!externalCheckpoints?.length
+    // live 仍检查输入、投递、租约等本地写入。外部账本须先排空，再与本次快照配对。
+    if (coordinated && hasUnsettledExternalActions(world)) throw new TypeError('外部状态尚未配对，不能保存或恢复历史。')
+    assertSettled(directory, address, message, coordinated ? 'live' : 'history')
     await backup(world, sqliteFilePath(join(temporary, 'world.sqlite')))
-    assertSettled(temporary, address, message)
+    if (coordinated) writeExternalCheckpoints(temporary, externalCheckpoints)
+    assertExternalHistoryPaired(temporary)
+    assertSettled(temporary, address, message, 'live')
     const earlier = readStoryNodes(logicalDirectory)
     const snapshot = new DatabaseSync(sqliteFilePath(join(temporary, 'world.sqlite')), { readOnly: true })
     let previous: StoryNode | undefined
+    let position: ReturnType<typeof readStoryPosition>
     try {
-      previous = storyParent(snapshot, earlier, node => savedStoryPrefix(join(root, node.id), key, node))
+      previous = storyParent(snapshot, earlier, node => {
+        const origin = join(root, node.id)
+        const prefix = savedStoryPrefix(origin, key, node)
+        if (prefix.unpaired && node.files.includes(EXTERNAL_CHECKPOINTS_FILE))
+          return { ...prefix, unpaired: unpairedExternalHistory(origin) }
+        return prefix
+      })
+      position = coordinated ? checkpointPosition(snapshot, key, previous) : readStoryPosition(temporary, key, previous)
     } finally {
       snapshot.close()
     }
-    const position = readStoryPosition(temporary, key, previous)
     // A line's last save is its restore point, even for two saves in the same millisecond.
     const latest = earlier.at(-1)
     node = {
@@ -185,14 +238,31 @@ export function restoreStoryNode(
       !options?.allowedPackHashes?.has(node.packHash))
   )
     throw new Error('节点不存在或游戏包内容不同。')
-  mkdirSync(target, { recursive: true })
-  if (readdirSync(target).length) throw new Error('新故事线目录必须为空。')
   const origin = join(source, 'story-nodes', node.id)
   for (const name of node.files) {
-    if (!existsSync(join(origin, name))) throw new Error('完整节点文件缺失，拒绝恢复。')
+    if (name !== EXTERNAL_CHECKPOINTS_FILE && !existsSync(join(origin, name)))
+      throw new Error('完整节点文件缺失，拒绝恢复。')
   }
-  assertStoryPosition(node, readStoryPosition(origin))
-  for (const name of node.files) copyFileSync(join(origin, name), join(target, name))
+  assertExternalHistoryPaired(origin)
+  const coordinated = node.files.includes(EXTERNAL_CHECKPOINTS_FILE)
+  if (coordinated !== !!readExternalCheckpoints(origin)) throw new Error('故事节点的外部检查点与文件清单不一致。')
+  if (coordinated) {
+    const db = new DatabaseSync(sqliteFilePath(join(origin, 'world.sqlite')), { readOnly: true })
+    try {
+      assertStoryPosition(node, checkpointPosition(db))
+    } finally {
+      db.close()
+    }
+  } else assertStoryPosition(node, readStoryPosition(origin))
+  mkdirSync(target, { recursive: true })
+  if (readdirSync(target).some(name => name !== RESTORE_CHECKPOINTS_FILE)) throw new Error('新故事线目录必须为空。')
+  // 先写待回滚标记，再复制世界数据库，避免中途退出时留下可直接打开的未回滚世界。
+  clearPendingRestoreCheckpoints(target)
+  if (coordinated) copyFileSync(join(origin, EXTERNAL_CHECKPOINTS_FILE), join(target, RESTORE_CHECKPOINTS_FILE))
+  for (const name of node.files) {
+    const path = name === EXTERNAL_CHECKPOINTS_FILE ? join(target, RESTORE_CHECKPOINTS_FILE) : join(origin, name)
+    copyFileSync(path, join(target, name))
+  }
   writeFileSync(
     join(target, 'rebuild-memory.json'),
     JSON.stringify({
