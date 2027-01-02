@@ -2,7 +2,7 @@ import type { SceneDecisionService, WorldApplication } from '@perspectra/core'
 import type { RulebookEvent } from '@perspectra/core/kernel'
 import type { WorldInstanceScope } from '@perspectra/core/runtime'
 import type { ReflectionConfig } from '@perspectra/providers/mind'
-import { bindNativeGameplay } from '@perspectra/sdk'
+import { bindNativeGameplay, type ActivityInstance } from '@perspectra/sdk'
 import {
   hashWorldJson,
   knownStatusView,
@@ -27,6 +27,75 @@ import { StatusRuntime } from './status-runtime.ts'
 import type { WorldAdapters } from './world-adapters.ts'
 import type { PreparedWorld } from './world-preparation.ts'
 import type { OpenedMechanisms } from './world-providers.ts'
+
+/** Apply the same operation ownership, grants and state links before a cold upgrade and at mount. */
+export function prepareOperationDeclarations(
+  operations: WorldAdapters['operations'],
+  pack: PreparedWorld['pack'],
+  generated: PreparedWorld['generated'],
+  status: Pick<StatusRuntime, 'statuses' | 'operations'> | undefined,
+  playerId: WorldAdapters['world']['playerId'],
+  communication: boolean,
+  activitySource: PreparedWorld['sources']['activitySource'],
+  entries: readonly Pick<ActivityInstance, 'key' | 'definition' | 'phases' | 'settle'>[],
+) {
+  const nativeIds = new Set(generated?.gameplay.flatMap(module => module.operations.map(operation => operation.id)))
+  // Mirrors of generated handlers share their native entry. Legacy controls keep their own rulebook.
+  for (const op of status?.operations ?? []) {
+    const id = statusOperationId(op.id)
+    if (!nativeIds.has(id))
+      operations.delegate({ id, label: op.label, kind: 'status', version: 1, owner: 'status', ownerVersion: '1' })
+  }
+  if (communication && !operations.known(MESSAGE_DEFINITION_ID) && !nativeIds.has(MESSAGE_DEFINITION_ID))
+    operations.delegate({
+      id: MESSAGE_DEFINITION_ID,
+      label: '发送消息',
+      kind: 'interaction',
+      version: 1,
+      owner: 'communication',
+      ownerVersion: '1',
+    })
+  const nativeActivities = new Set(generated?.gameplay.flatMap(module => (module.activities ?? []).map(a => a.key)))
+  // A generated activity can be installed without a matching gameplay module. Its source still owns the bindings.
+  const sourcesByKey = new Map(activitySource?.entries.map(entry => [entry.key, entry]))
+  for (const entry of entries) {
+    const definition = entry.definition
+    const source = sourcesByKey.get(entry.key)
+    if (source && 'activity' in source && isJsonObject(definition)) {
+      const original = source.activity.definition.bindings
+      const selected = (definition as WorldJsonObject).bindings
+      if (
+        (original !== undefined || selected !== undefined) &&
+        hashWorldJson('activity-bindings', original === undefined ? [] : original) !==
+          hashWorldJson('activity-bindings', selected === undefined ? [] : selected)
+      )
+        throw new TypeError('GAMEPLAY_BINDING_MISMATCH: ' + entry.key)
+    }
+    if (!isJsonObject(definition) || !Array.isArray(definition.operations)) continue
+    if (definition.bindings !== undefined && !nativeActivities.has(entry.key)) {
+      const rules = new ActivityStateRules(definition, playerId, entry.key, entry.phases)
+      if (rules.bindings.length) operations.mountActivity(entry.key, rules, entry.settle?.bind(entry))
+    }
+    for (const op of definition.operations) {
+      if (!isJsonObject(op) || typeof op.id !== 'string' || typeof op.label !== 'string') continue
+      const id = 'activity:' + entry.key + ':' + op.id
+      if (!nativeIds.has(id))
+        operations.delegate({ id, label: op.label, kind: 'activity', version: 1, owner: entry.key, ownerVersion: '1' })
+    }
+  }
+
+  for (const definition of generated?.gameplay ?? [])
+    operations.validateRestrictions(definition, id => nativeIds.has(id))
+
+  if (pack.operationGrants) {
+    operations.configureGrants(pack.operationGrants)
+    operations.validateGrants(nativeIds)
+  }
+  validateStateReferences(generated?.gameplay ?? [], status?.statuses ?? [], {
+    scriptDefinitions: generated?.scriptDefinitions,
+    scriptEntry: pack.scripts?.gameplay.entry,
+  })
+}
 
 /** Validate declarations before capability attachment or Genesis. Bind status only after devices are ready. */
 export function prepareGameplayAdapters(
@@ -66,62 +135,16 @@ export function prepareGameplayAdapters(
           pack.content.locations.map(location => location.locationId),
         )
   const operations = gameplay.operations
-  const nativeIds = new Set(generated?.gameplay.flatMap(module => module.operations.map(operation => operation.id)))
-  // Mirrors of generated handlers share their native entry. Legacy controls keep their own rulebook.
-  for (const op of status?.operations ?? []) {
-    const id = statusOperationId(op.id)
-    if (!nativeIds.has(id))
-      operations.delegate({ id, label: op.label, kind: 'status', version: 1, owner: 'status', ownerVersion: '1' })
-  }
-  if (gameplay.communication && !operations.known(MESSAGE_DEFINITION_ID) && !nativeIds.has(MESSAGE_DEFINITION_ID))
-    operations.delegate({
-      id: MESSAGE_DEFINITION_ID,
-      label: '发送消息',
-      kind: 'interaction',
-      version: 1,
-      owner: 'communication',
-      ownerVersion: '1',
-    })
-  const nativeActivities = new Set(generated?.gameplay.flatMap(module => (module.activities ?? []).map(a => a.key)))
-  // A generated activity can be installed without a matching gameplay module. Its source still owns the bindings.
-  const sourcesByKey = new Map(sources.activitySource?.entries.map(entry => [entry.key, entry]))
-  for (const entry of opened.activities?.entries ?? []) {
-    const definition = entry.definition
-    const source = sourcesByKey.get(entry.key)
-    if (source && 'activity' in source && isJsonObject(definition)) {
-      const original = source.activity.definition.bindings
-      const selected = (definition as WorldJsonObject).bindings
-      if (
-        (original !== undefined || selected !== undefined) &&
-        hashWorldJson('activity-bindings', original === undefined ? [] : original) !==
-          hashWorldJson('activity-bindings', selected === undefined ? [] : selected)
-      )
-        throw new TypeError('GAMEPLAY_BINDING_MISMATCH: ' + entry.key)
-    }
-    if (!isJsonObject(definition) || !Array.isArray(definition.operations)) continue
-    if (definition.bindings !== undefined && !nativeActivities.has(entry.key)) {
-      const rules = new ActivityStateRules(definition, playerId, entry.key, entry.phases)
-      if (rules.bindings.length) operations.mountActivity(entry.key, rules, entry.settle?.bind(entry))
-    }
-    for (const op of definition.operations) {
-      if (!isJsonObject(op) || typeof op.id !== 'string' || typeof op.label !== 'string') continue
-      const id = 'activity:' + entry.key + ':' + op.id
-      if (!nativeIds.has(id))
-        operations.delegate({ id, label: op.label, kind: 'activity', version: 1, owner: entry.key, ownerVersion: '1' })
-    }
-  }
-
-  for (const definition of generated?.gameplay ?? [])
-    operations.validateRestrictions(definition, id => nativeIds.has(id))
-
-  if (pack.operationGrants) {
-    operations.configureGrants(pack.operationGrants)
-    operations.validateGrants(nativeIds)
-  }
-  validateStateReferences(generated?.gameplay ?? [], status?.statuses ?? [], {
-    scriptDefinitions: generated?.scriptDefinitions,
-    scriptEntry: pack.scripts?.gameplay.entry,
-  })
+  prepareOperationDeclarations(
+    operations,
+    pack,
+    generated,
+    status,
+    playerId,
+    !!gameplay.communication,
+    sources.activitySource,
+    opened.activities?.entries ?? [],
+  )
   validateStatusTriggers(
     gameplay.autonomy?.roles ?? [],
     [...(status?.statuses ?? []), ...(generated?.gameplay.flatMap(def => def.states ?? []) ?? [])],

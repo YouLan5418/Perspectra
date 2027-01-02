@@ -146,6 +146,7 @@ import {
   playerRoundNumber,
   type WorldJsonObject,
   type WorldAddress,
+  type WorldId,
 } from '@perspectra/sdk/contracts'
 import {
   CharacterViewBuilder,
@@ -261,6 +262,11 @@ export interface WorldHostOptions extends Omit<ModelOptions, 'models' | 'playSet
   readonly dataDirectory: string
   /** The v5 Pack directory: the world the author wrote, compiled here with the Host's installed packages. */
   readonly packPath: string
+  /** Only used at Genesis. Existing saves always supply their own address. */
+  readonly worldId?: WorldId
+  readonly layerPaths?: readonly string[]
+  readonly revisionStoreDirectory?: string
+  readonly allowPackUpgrade?: boolean
   readonly reading?: ReadingPreferences
   readonly appearance?: 'system' | 'light' | 'dark'
   /** Expression names each character may pick per segment, from the pack's stage.json. */
@@ -1190,6 +1196,7 @@ export class WorldHostCore implements HostRuntime {
       const opened = await runtime.#openProviders(prepared)
       await runtime.#prepareGameplay(prepared, opened)
       await runtime.#activateWorld(prepared.compiled, firstOpen)
+      await prepared.archive?.()
       await runtime.#initializeGameplay(prepared, opened, firstOpen)
       await runtime.#mountWorldServices(prepared, opened)
       await runtime.#restoreWorld(Boolean(prepared.recovered), firstOpen)

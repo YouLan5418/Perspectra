@@ -16,9 +16,15 @@ import {
   hostCapability,
 } from '@perspectra/core/runtime'
 import { runtimeManifestFromStored } from '@perspectra/core/kernel'
-import type { WorldHash, WorldJsonObject } from '@perspectra/sdk/contracts'
-import { sqliteFilePath, noticeCursorAt, noticeStorageEnabled } from '@perspectra/core/store'
-import { readPluginSet } from './plugin-set.ts'
+import { worldAddressKey, brandId, type WorldHash, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import {
+  sqliteFilePath,
+  noticeCursorAt,
+  noticeStorageEnabled,
+  readStoredBranchIdentity,
+  type StoredBranchIdentity,
+} from '@perspectra/core/store'
+import { readPluginSet, type PluginSetRecord } from './plugin-set.ts'
 import { assertSavedPackContent, type PackContent } from './pack-content.ts'
 
 /** Check gameplay services even for a new save. Existing saves also run the registered core against a read-only prefix. */
@@ -27,7 +33,7 @@ export async function preflightGameplay(
   recordDirectory: string,
   content: PackContent | undefined,
   availableServices: readonly GameplayService[],
-  options: { readonly skipHistory?: boolean } = {},
+  options: { readonly skipHistory?: boolean; readonly allowUpgrade?: boolean } = {},
 ): Promise<WorldRoundSnapshot | undefined> {
   const saved = options.skipHistory ? undefined : readPluginSet(recordDirectory)
   assertSavedPackContent(saved, content?.compatibility ?? {})
@@ -39,58 +45,78 @@ export async function preflightGameplay(
   const db = new DatabaseSync(sqliteFilePath(file), { readOnly: true })
   let snapshot: WorldRoundSnapshot
   try {
-    const branch = db
-      .prepare('SELECT b.*,h.head_seq,h.tick,h.event_hash FROM branches b JOIN heads h ON b.address_key=h.address_key')
-      .all() as Record<string, unknown>[]
-    if (branch.length !== 1) throw new Error('玩法读档预检需要唯一世界分支。')
-    if (noticeStorageEnabled(db)) noticeCursorAt(db, String(branch[0]!.address_key), Number(branch[0]!.head_seq))
-    const record = db
-      .prepare(
-        'SELECT m.manifest_json,m.manifest_hash FROM branch_activations a JOIN world_manifests m ON m.manifest_hash=a.manifest_hash',
-      )
-      .get() as { manifest_json: string; manifest_hash: string } | undefined
-    if (!record) throw new Error('已有世界缺少已激活的 Manifest。')
-    const manifest = runtimeManifestFromStored(JSON.parse(record.manifest_json))
-    const events = (
-      db.prepare('SELECT seq,tick,event_type,event_version,data_json FROM events ORDER BY seq').all() as {
-        seq: number
-        tick: number
-        event_type: string
-        event_version: number
-        data_json: string
-      }[]
-    ).map(row => ({
-      seq: row.seq,
-      tick: row.tick,
-      eventType: row.event_type,
-      eventVersion: row.event_version,
-      data: JSON.parse(row.data_json),
-    }))
-    snapshot = {
-      head: { headSeq: Number(branch[0]!.head_seq), tick: Number(branch[0]!.tick) } as WorldRoundSnapshot['head'],
-      manifest,
-      manifestHash: record.manifest_hash as WorldHash,
-      events: events as unknown as WorldRoundSnapshot['events'],
-      prior: undefined,
-    }
-    for (const [id, now] of Object.entries(content?.compatibility ?? {})) {
-      const hasOwnedData = events.some(
-        event =>
-          (event.eventType === 'status.updated' &&
-            Array.isArray(event.data.changes) &&
-            event.data.changes.some((change: { key: string }) =>
-              now.record.statuses.some(value => value.key === change.key),
-            )) ||
-          (event.eventType === 'activity.updated' &&
-            now.record.activities.some(value => value.key === event.data.activityKey)),
-      )
-      if (hasOwnedData && !saved.gameplayData?.[id])
-        throw new Error(id + ' 插件已有持久状态，但 plugin-set.json 缺少必要的数据兼容记录。')
-    }
+    db.exec('BEGIN')
+    snapshot = readGameplaySnapshot(db, readStoredBranchIdentity(db))
   } finally {
     db.close()
   }
-  if (!content?.gameplay.length) return snapshot
+  assertOwnedData(snapshot, saved, content)
+  // Cold upgrades validate the complete candidate prefix, including new holders, before committing.
+  if (!options.allowUpgrade) await validateGameplaySnapshot(snapshot, content, availableServices)
+  return snapshot
+}
+
+/** Caller holds a read transaction, so the active revision and prefix are from the same head. */
+export function readGameplaySnapshot(db: DatabaseSync, identity: StoredBranchIdentity): WorldRoundSnapshot {
+  const { address, headSeq, tick, activeManifestHash } = identity
+  const key = worldAddressKey(address)
+  if (noticeStorageEnabled(db)) noticeCursorAt(db, key, headSeq)
+  const record = db.prepare('SELECT manifest_json FROM world_manifests WHERE manifest_hash=?').get(activeManifestHash)
+  if (!record) throw new Error('已有世界缺少已激活的 Manifest。')
+  const manifest = runtimeManifestFromStored(JSON.parse(String(record.manifest_json)))
+  if (worldAddressKey(manifest.address) !== key) throw new Error('存档分支地址与生效清单不一致。')
+  const events = db
+    .prepare(
+      'SELECT seq,tick,event_type,event_version,data_json,event_hash,previous_hash,transaction_id,event_ordinal FROM events WHERE address_key=? AND seq<=? ORDER BY seq',
+    )
+    .all(key, headSeq)
+    .map(row => ({
+      address,
+      eventHash: row.event_hash as WorldHash,
+      previousHash: row.previous_hash as WorldHash | 'genesis',
+      transactionId: brandId(String(row.transaction_id), 'TransactionId'),
+      eventOrdinal: Number(row.event_ordinal),
+      seq: Number(row.seq),
+      tick: Number(row.tick),
+      eventType: String(row.event_type),
+      eventVersion: Number(row.event_version),
+      data: JSON.parse(String(row.data_json)),
+    }))
+  return {
+    head: { headSeq, tick, eventHash: events.at(-1)?.eventHash ?? 'genesis' },
+    manifest,
+    manifestHash: activeManifestHash,
+    events,
+    prior: undefined,
+  }
+}
+
+export function assertOwnedData(
+  snapshot: WorldRoundSnapshot,
+  saved: PluginSetRecord,
+  content: PackContent | undefined,
+) {
+  for (const [id, { record }] of Object.entries(content?.compatibility ?? {})) {
+    if (saved.gameplayData?.[id]) continue
+    const hasOwnedData = snapshot.events.some(({ eventType, data }) => {
+      const value = data as WorldJsonObject
+      if (eventType === 'activity.updated') return record.activities.some(item => item.key === value.activityKey)
+      return (
+        eventType === 'status.updated' &&
+        Array.isArray(value.changes) &&
+        value.changes.some(change => record.statuses.some(item => item.key === change.key))
+      )
+    })
+    if (hasOwnedData) throw new Error(id + ' 插件已有持久状态，但 plugin-set.json 缺少必要的数据兼容记录。')
+  }
+}
+
+export async function validateGameplaySnapshot(
+  snapshot: WorldRoundSnapshot,
+  content: PackContent | undefined,
+  availableServices: readonly GameplayService[],
+) {
+  if (!content?.gameplay.length) return
   const scope = await createWorldInstanceScope(new Context())
   const engine = new WorldExecutionEngine({
     scope,
@@ -116,7 +142,6 @@ export async function preflightGameplay(
     engine.close()
     await scope.close()
   }
-  return snapshot
 }
 
 /** Schema inspection uses the selected capability and a prefix reader, without opening a writable store. */
@@ -125,6 +150,7 @@ export async function preflightStatus(
   source: StatusSource | undefined,
   provider: SeamProvider<StatusInstance> | undefined,
   directory: string,
+  inspect?: (state: StatusState, initialize: () => unknown) => void,
 ): Promise<void> {
   if (!snapshot || !source) return
   if (!provider) throw new TypeError('状态存档需要所选状态机制')
@@ -184,12 +210,19 @@ export async function preflightStatus(
       scope.signal,
     )
     const definition = callPluginForValue(context, provider.id, 'definition', () => instance.definition)
-    new StatusState(
+    const state = new StatusState(
       definition,
       snapshot.manifest.characters.map(row => row.characterId),
       snapshot.manifest.entities,
       snapshot.manifest.locations.map(row => row.locationId),
-    ).validateSnapshot(prefix)
+    )
+    if (inspect)
+      inspect(state, () =>
+        callPluginForValue(context, provider.id, 'initialize', () =>
+          instance.initialize(snapshot.manifest.characters.map(row => row.characterId)),
+        ),
+      )
+    else state.validateSnapshot(prefix)
   } finally {
     await scope.close()
   }

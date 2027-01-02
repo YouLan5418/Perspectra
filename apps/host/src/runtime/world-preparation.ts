@@ -1,21 +1,18 @@
-import { mkdirSync } from 'node:fs'
+import { readStoredBranchIdentity } from '@perspectra/core/store'
+import { existsSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { brandId, interactionPackageDescription } from '@perspectra/sdk/contracts'
-import {
-  adaptCompiledWorldPack,
-  assertServiceRequirements,
-  compileWorldPackSource,
-  type CompiledWorldPackV5,
-} from '@perspectra/world-pack'
+import { adaptCompiledWorldPack, compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { availableGameplayServices } from '../gameplay/required-services.ts'
-import { interactionModuleId } from '../managed/interactions.ts'
-import { pendingSaveInitialization } from '../save-preflight.ts'
+import { archivePack, assertPackServices, upgradeOwnedWorldSave, upgradeWorldSave } from './pack-upgrade.ts'
+import { RevisionStore } from './revision-store.ts'
+import { managedActivation, pendingSaveInitialization } from '../save-preflight.ts'
 import { loadActivitySource } from './activity-source.ts'
 import { preflightGameplay } from './gameplay-preflight.ts'
 import { loadAutonomySource, loadCommunicationSource } from './gameplay-source.ts'
 import { loadKnowledgeSource } from './knowledge-source.ts'
 import { loadPacingSource } from './pacing-source.ts'
-import { bindSavedPackContent, loadPackContent, previousActivationPack } from './pack-content.ts'
+import { bindSavedPackContent, loadPackContent } from './pack-content.ts'
 import { PackModules } from './pack-modules.ts'
 import { readPluginSet } from './plugin-set.ts'
 import { loadStatusSource } from './status-source.ts'
@@ -26,31 +23,65 @@ export type PreparedWorld = Awaited<ReturnType<typeof prepareWorld>>
 /** Resolve the locked content and check any existing prefix before creating a world scope or writing a save. */
 export async function prepareWorld({
   dataDirectory,
-  logicalDirectory = dataDirectory,
+  logicalDirectory: ownerDirectory,
   packPath,
   composition,
   capabilities,
   candidate,
+  worldId,
+  layerPaths,
+  revisionStoreDirectory,
+  allowPackUpgrade,
 }: Pick<
   WorldHostCoreOptions,
-  'dataDirectory' | 'logicalDirectory' | 'packPath' | 'composition' | 'capabilities' | 'candidate'
+  | 'dataDirectory'
+  | 'logicalDirectory'
+  | 'packPath'
+  | 'composition'
+  | 'capabilities'
+  | 'candidate'
+  | 'worldId'
+  | 'layerPaths'
+  | 'revisionStoreDirectory'
+  | 'allowPackUpgrade'
 >) {
   if (!composition?.mechanisms.scheduler || !composition.mechanisms.characterLoop)
     throw new TypeError('世界组合必须明确提供 scheduler 和 characterLoop')
+  const logicalDirectory = ownerDirectory ?? dataDirectory
   const { mechanisms } = composition
   if (!mechanisms.llm && !composition.modelChannel) throw new TypeError('世界组合必须明确提供模型通道或模型装配器')
   mkdirSync(resolve(dataDirectory), { recursive: true })
   const pack = (await compileWorldPackSource(
     resolve(packPath),
     composition.interactionPackages.map(interactionPackageDescription),
+    layerPaths?.length ? { layers: layerPaths } : undefined,
   )) as CompiledWorldPackV5
-  // The model channel can be assembled from a transport. Verify its final identity when it opens.
-  assertServiceRequirements(
-    { services: Object.fromEntries(Object.entries(pack.services ?? {}).filter(([key]) => key !== 'llm')) },
-    Object.fromEntries(
-      Object.entries(mechanisms).filter(([, value]) => value && typeof value === 'object' && 'id' in value),
-    ) as Record<string, { id: string }>,
-  )
+  assertPackServices(pack, composition)
+  const initializing = !candidate && pendingSaveInitialization(dataDirectory, pack.packId)
+  const database = resolve(dataDirectory, 'world.sqlite')
+  const revisionStore = !candidate && revisionStoreDirectory ? new RevisionStore(revisionStoreDirectory) : undefined
+  let activation = pack
+  if (initializing !== 'new' && existsSync(database)) {
+    const identity = readStoredBranchIdentity(database)
+    if (identity.activePackHash !== pack.packHash) {
+      if (initializing) throw new Error('初始化中的世界须使用创建时的世界包。')
+      const managed = managedActivation(packPath, pack, logicalDirectory, identity)
+      if (managed) activation = managed
+      else if (!candidate && allowPackUpgrade === true) {
+        const options = {
+          packPath,
+          dataDirectory,
+          logicalDirectory,
+          composition,
+          ...(layerPaths && { layers: layerPaths }),
+          ...(capabilities && { capabilities }),
+          ...(revisionStore && { revisionStore }),
+        }
+        if (ownerDirectory) await upgradeOwnedWorldSave(options, pack)
+        else await upgradeWorldSave(options)
+      }
+    }
+  }
   let content = loadPackContent(packPath, pack, mechanisms.content, mechanisms.packPlugins)
   // A failed scope registration can already have scheduled cleanup. Share one release with the caller.
   const close = () => {
@@ -65,7 +96,6 @@ export async function prepareWorld({
     const modules = PackModules.load(packPath, pack, capabilities, generated?.statusModules)
     const activitySource = loadActivitySource(packPath, pack, generated?.activities)
     const statusSource = loadStatusSource(packPath, pack, modules?.sources)
-    const initializing = !candidate && pendingSaveInitialization(dataDirectory, pack.packId)
     const recovered = await preflightGameplay(
       dataDirectory,
       logicalDirectory,
@@ -73,18 +103,6 @@ export async function prepareWorld({
       availableGameplayServices(mechanisms),
       { skipHistory: initializing === 'new' },
     )
-    // The frozen world and its address come from the exact original envelope. All plugin,
-    // source and runtime environment checks continue to use the independently locked current pack.
-    const activation =
-      recovered && generated?.savedGameplayData
-        ? previousActivationPack(
-            packPath,
-            pack,
-            saved,
-            recovered.manifest.contentPack?.packHash,
-            generated.compatibility[interactionModuleId]?.previousManagedRecord,
-          )
-        : pack
     if (
       recovered &&
       generated?.worldEvents?.rules.some(rule => rule.crossesPackTime) &&
@@ -92,24 +110,20 @@ export async function prepareWorld({
     ) {
       throw new TypeError('日历规则需要创建此存档时锁定的世界包。请选回原包或新建存档。')
     }
-    // Matching keys alone do not authorize a different Genesis. In particular, a new save
-    // must not silently open a second world when an older, self-owning script is selected.
-    if (
-      recovered &&
-      saved?.gameplayData?.[interactionModuleId] &&
-      activation.packHash !== recovered.manifest.contentPack?.packHash
-    )
+    if (recovered && activation.packHash !== recovered.manifest.contentPack?.packHash)
       throw new TypeError('所选世界包与存档中的世界不一致，请选回原世界包。')
+    const binding = recovered?.manifest.playerBindings[0]
+    if (recovered && !binding) throw new Error('存档缺少玩家绑定。')
     const compiled = adaptCompiledWorldPack(activation, {
-      address: {
+      address: recovered?.manifest.address ?? {
         tenantId: brandId('tenant:web-playtest', 'TenantId'),
-        worldId: brandId(`world:web-playtest:${activation.packHash.slice(7, 23)}`, 'WorldId'),
+        worldId: worldId ?? brandId(`world:web-playtest:${activation.packHash.slice(7, 23)}`, 'WorldId'),
         branchId: brandId('branch:main', 'BranchId'),
       },
-      principalId: 'principal:web-playtest',
-      sessionId: brandId('session:web-playtest', 'SessionId'),
+      principalId: binding?.principalId ?? 'principal:web-playtest',
+      sessionId: binding?.sessionId ?? brandId('session:web-playtest', 'SessionId'),
     })
-    if (recovered && activation !== pack && compiled.manifestHash !== recovered.manifestHash)
+    if (recovered && compiled.manifestHash !== recovered.manifestHash)
       throw new TypeError('重编世界包与存档中的世界清单不一致，请选回原世界包。')
     const intentEnabled =
       (compiled.manifest as { readonly playerInputPolicy?: { readonly version: string } }).playerInputPolicy
@@ -126,7 +140,11 @@ export async function prepareWorld({
       knowledgeSource: loadKnowledgeSource(packPath, pack),
       pacingSource: loadPacingSource(packPath, pack),
     }
-    return { pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled, saved }
+    const archive =
+      revisionStore && activation === pack
+        ? () => archivePack(revisionStore, packPath, pack, compiled.manifestHash, layerPaths)
+        : undefined
+    return { archive, pack, compiled, generated, modules, sources, initializing, recovered, intentEnabled, saved }
   } catch (error) {
     close()
     throw error

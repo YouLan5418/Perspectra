@@ -529,6 +529,7 @@ export class TailRoundRuntime {
     const pack = (await compileWorldPackSource(
       path,
       interactionPackages.map(interactionPackageDescription),
+      this.options.layerPaths?.length ? { layers: this.options.layerPaths } : undefined,
     )) as CompiledWorldPackV5
     if (pack.packHash !== this.#runtime.packHash) throw new TypeError('世界包环境已改变，请结束并重新启动。')
     if (tailRuntimeIdentity() !== loadedRuntimeIdentity) throw new TypeError('运行代码已改变，请结束并重新启动。')
