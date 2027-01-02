@@ -80,7 +80,7 @@ Perspectra 不希望规定智能体应该生活在怎样的世界中，而是希
 
 ## 核心能力概览
 
-Perspectra 已实现完整的引擎内核、创作工具链与开放接入层（详见 [引擎全景导览](docs/current/engine-map.md) 与 [功能源码导航](FEATURE_MAP.md)）：
+Perspectra 已实现引擎内核、创作工具链与开放接入层（详见 [引擎全景导览](docs/current/engine-map.md) 与 [功能源码导航](FEATURE_MAP.md)）：
 
 | 维度 | 核心机制与能力 |
 | --- | --- |
