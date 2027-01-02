@@ -1,5 +1,11 @@
 import { readOutboxPayload } from './outbox-payload.ts'
-import { isRuntimeEvent } from './runtime-events.ts'
+import { isRuntimeEvent, PACK_UPGRADED_EVENT } from './runtime-events.ts'
+import { classifyManifestUpgrade, upgradeData } from './manifest-revisions.ts'
+import type {
+  BranchManifestRevision,
+  UpgradeBranchManifestRequest,
+  UpgradeBranchManifestResult,
+} from './revision-types.ts'
 import { initialAttentionEvents } from './initial-attention.ts'
 import { extendSources } from './projection.ts'
 import { packRecord, sqliteFilePath, unpackRecord } from './sqlite.ts'
@@ -15,6 +21,7 @@ import {
   hashWorldJson,
   worldAddressKey,
   type CommitRoundRequest,
+  type CompiledWorldManifestV10,
   type CommitRoundResult,
   type CognitiveJobDraft,
   type FaultInjector,
@@ -586,6 +593,8 @@ export class WorldStore {
     if (hashWorldJson('world-genesis-plan', request.genesisEvents) !== request.genesisHash) {
       throw new TypeError('genesisHash does not match Genesis events')
     }
+    if (request.genesisEvents.some(event => event.eventType === PACK_UPGRADED_EVENT))
+      throw new TypeError('pack upgrade is owned by the core')
     assertManifestEvents(request.manifest, request.genesisEvents)
     if (request.genesisEvents.some(event => event.eventType === clockEvent))
       throw new TypeError('Genesis starts at logical time zero')
@@ -660,23 +669,7 @@ export class WorldStore {
           address: request.address,
         })
       }
-      const manifestText = worldJsonText(request.manifest)
-      const existingManifest = this.#db
-        .prepare(`SELECT manifest_json FROM world_manifests WHERE manifest_hash = ?`)
-        .get(request.manifestHash) as { manifest_json: string } | undefined
-      if (existingManifest !== undefined && existingManifest.manifest_json !== manifestText) {
-        failWorld({
-          errorCode: 'BUNDLE_HASH_MISMATCH',
-          category: 'integrity',
-          message: 'manifest hash is bound to different bytes',
-          retryable: false,
-          correlationId: request.correlationId,
-          address: request.address,
-        })
-      }
-      this.#db
-        .prepare(`INSERT OR IGNORE INTO world_manifests(manifest_hash, manifest_json) VALUES (?, ?)`)
-        .run(request.manifestHash, manifestText)
+      this.#storeManifest(request.address, request.manifestHash, request.manifest, request.correlationId)
       this.#db
         .prepare(
           `
@@ -786,65 +779,399 @@ export class WorldStore {
     }
   }
 
-  /** Read the compiled manifest bound to an activated branch. */
-  readManifest(
-    address: WorldAddress,
-  ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
-    return WorldStore.readFreshManifest(this, address)
+  /** 按有效事件前缀读取修订。未指定上界时以当前分支头为准。 */
+  readManifest(address: WorldAddress, throughSeq?: number) {
+    return WorldStore.readFreshManifest(this, address, throughSeq)
   }
 
-  /** Non-virtual read for immediate runtime validation. Never return a cached or previously exposed object. */
-  static readFreshManifest(store: WorldStore, address: WorldAddress) {
-    return store.#readManifestByKey(worldAddressKey(address))
+  static readFreshManifest(store: WorldStore, address: WorldAddress, throughSeq?: number) {
+    return store.#readManifestByKey(worldAddressKey(address), address, throughSeq)
   }
 
-  #verifyManifest(address: WorldAddress, expectedHash?: WorldHash): void {
-    const stored = this.#readManifestByKey(worldAddressKey(address), address)
+  #through(key: string, throughSeq = Number.MAX_SAFE_INTEGER) {
+    if (!Number.isSafeInteger(throughSeq) || throughSeq < 0) throw new RangeError('invalid manifest prefix')
+    return Math.min(throughSeq, this.#headRow(key).head_seq)
+  }
+
+  #manifestRecord(address: WorldAddress, manifestHash: WorldHash, verify = false) {
+    const row = this.#db.prepare('SELECT manifest_json FROM world_manifests WHERE manifest_hash=?').get(manifestHash)
+    if (!row || typeof row.manifest_json !== 'string')
+      this.#invalidBranchIntegrity(address, 'compiled manifest is missing')
+    const manifest = parseWorldJson(row.manifest_json)
     if (
-      (expectedHash !== undefined && stored?.manifestHash !== expectedHash) ||
-      (stored && hashWorldJson('compiled-world-manifest', stored.manifest) !== stored.manifestHash)
+      verify &&
+      (hashWorldJson('compiled-world-manifest', manifest) !== manifestHash ||
+        worldJsonText(manifest) !== row.manifest_json)
     )
       this.#invalidBranchIntegrity(address, 'compiled manifest hash is divergent')
+    return { manifest, manifestHash } as const
   }
 
-  #readManifestByKey(
-    addressKey: string,
-    validateForksFor?: WorldAddress,
-  ): { readonly manifest: WorldJsonValue; readonly manifestHash: WorldHash } | undefined {
-    const row = this.#db
-      .prepare(
-        `
-      SELECT a.manifest_hash, m.manifest_json
-      FROM branch_activations a LEFT JOIN world_manifests m ON m.manifest_hash = a.manifest_hash
-      WHERE a.address_key = ?
-    `,
-      )
-      .get(addressKey) as { manifest_hash: WorldHash; manifest_json: string | null } | undefined
-    if (row !== undefined) {
-      if (row.manifest_json === null) {
-        if (validateForksFor) this.#invalidBranchIntegrity(validateForksFor, 'activation manifest is missing')
-        return undefined
+  #readManifestByKey(key: string, address: WorldAddress, throughSeq?: number) {
+    const genesis = this.#genesisHash(key, address)
+    if (!genesis) return undefined
+    const ranges = this.#eventRangesByKey(key, 0, this.#through(key, throughSeq))
+    const latest = this.#db.prepare(`SELECT event_version,data_json FROM events ${this.#singleTypeIndex()}
+      WHERE address_key=? AND event_type=? AND seq>? AND seq<=? ORDER BY seq DESC LIMIT 1`)
+    for (const range of ranges.reverse()) {
+      if (range.asOfSeq <= range.afterSeq) continue
+      const row = latest.get(range.addressKey, PACK_UPGRADED_EVENT, range.afterSeq, range.asOfSeq)
+      if (row) {
+        const data = upgradeData({
+          eventType: PACK_UPGRADED_EVENT,
+          eventVersion: Number(row.event_version),
+          data: parseWorldJson(String(row.data_json)),
+        })
+        return this.#manifestRecord(address, data.toManifestHash)
       }
-      return { manifest: parseWorldJson(row.manifest_json), manifestHash: row.manifest_hash }
     }
+    return this.#manifestRecord(address, genesis)
+  }
+
+  manifestRevisions(address: WorldAddress, throughSeq?: number): BranchManifestRevision[] {
+    const key = worldAddressKey(address)
+    const manifestHash = this.#genesisHash(key, address)
+    if (!manifestHash) return []
+    const { manifest } = this.#manifestRecord(address, manifestHash)
+    const { packHash, composedLayers } = (manifest as CompiledWorldManifestV10).contentPack
+    const result: BranchManifestRevision[] = [
+      {
+        seq: 0,
+        tick: 0,
+        manifestHash,
+        packHash,
+        revisionId: 'rev:' + manifestHash.slice(7, 23),
+        upgradeKind: 'genesis',
+        ...(composedLayers?.length ? { layers: composedLayers } : {}),
+      },
+    ]
+    for (const event of this.#readEventsByKey(key, 0, this.#through(key, throughSeq), [PACK_UPGRADED_EVENT])) {
+      const data = upgradeData(event)
+      result.push({
+        seq: event.seq,
+        tick: event.tick,
+        manifestHash: data.toManifestHash,
+        packHash: data.toPackHash,
+        revisionId: data.revisionId,
+        upgradeKind: data.upgradeKind,
+        ...(data.layers?.length ? { layers: data.layers } : {}),
+      })
+    }
+    return result
+  }
+
+  #verifyManifest(address: WorldAddress, expectedHash?: WorldHash, events: readonly StoredWorldEvent[] = []): void {
+    let hash = this.#genesisHash(worldAddressKey(address), address)
+    if (expectedHash !== undefined && hash !== expectedHash)
+      this.#invalidBranchIntegrity(address, 'activation manifest is divergent')
+    let record = hash && this.#manifestRecord(address, hash, true)
+    for (const event of events) {
+      if (event.eventType !== PACK_UPGRADED_EVENT) continue
+      const data = upgradeData(event)
+      const previous = (record?.manifest as CompiledWorldManifestV10 | undefined)?.contentPack
+      if (
+        event.eventOrdinal !== 0 ||
+        event.tick === 0 ||
+        data.fromManifestHash !== hash ||
+        previous?.packHash !== data.fromPackHash
+      )
+        this.#invalidBranchIntegrity(address, 'manifest revision chain is divergent')
+      hash = data.toManifestHash
+      record = this.#manifestRecord(address, hash, true)
+      const pack = (record.manifest as CompiledWorldManifestV10).contentPack
+      if (
+        pack?.packHash !== data.toPackHash ||
+        pack.packId !== previous.packId ||
+        data.revisionId !== 'rev:' + hash.slice(7, 23)
+      )
+        this.#invalidBranchIntegrity(address, 'manifest revision identity is divergent')
+    }
+  }
+
+  #genesisHash(addressKey: string, validateForksFor: WorldAddress, depth = 0): WorldHash | undefined {
+    if (depth > 8) this.#invalidBranchIntegrity(validateForksFor, 'invalid branch ancestry')
+    const row = this.#db.prepare('SELECT manifest_hash FROM branch_activations WHERE address_key=?').get(addressKey)
+    if (row) return row.manifest_hash as WorldHash
     const branch = this.#db
       .prepare('SELECT parent_address_key, fork_seq FROM branches WHERE address_key = ?')
       .get(addressKey) as Pick<BranchRow, 'parent_address_key' | 'fork_seq'> | undefined
     if (branch === undefined || branch.parent_address_key === null) return undefined
-    const inherited = this.#readManifestByKey(branch.parent_address_key, validateForksFor)
-    // A legacy child can have a consistent hash chain but only half of an atomic transaction.
-    // Keep raw history readable, and check its cut before writes (including direct store use) or verification.
-    if (validateForksFor) {
-      const seq = branch.fork_seq!
-      if (seq === 0) {
-        if (inherited) this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix omits activation')
-      } else {
-        const last = this.#readEventsByKey(branch.parent_address_key, seq - 1, seq)[0]
-        if (!last || !this.#isTransactionEnd(last))
-          this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix splits a transaction')
-      }
+    const inherited = this.#genesisHash(branch.parent_address_key, validateForksFor, depth + 1)
+    // 历史分叉可能截断一次原子提交，即使事件哈希链本身连续也不能据此装载清单。
+    const seq = branch.fork_seq!
+    if (seq === 0) {
+      if (inherited) this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix omits activation')
+    } else {
+      const last = this.#readEventsByKey(branch.parent_address_key, seq - 1, seq)[0]
+      if (!last || !this.#isTransactionEnd(last))
+        this.#invalidBranchIntegrity(validateForksFor, 'inherited prefix splits a transaction')
     }
     return inherited
+  }
+
+  #storeManifest(address: WorldAddress, manifestHash: WorldHash, manifest: WorldJsonValue, correlationId: string) {
+    const manifestText = worldJsonText(manifest)
+    const existingManifest = this.#db
+      .prepare(`SELECT manifest_json FROM world_manifests WHERE manifest_hash = ?`)
+      .get(manifestHash) as { manifest_json: string } | undefined
+    if (existingManifest !== undefined && existingManifest.manifest_json !== manifestText) {
+      failWorld({
+        errorCode: 'BUNDLE_HASH_MISMATCH',
+        category: 'integrity',
+        message: 'manifest hash is bound to different bytes',
+        retryable: false,
+        correlationId,
+        address,
+      })
+    }
+    this.#db
+      .prepare(`INSERT OR IGNORE INTO world_manifests(manifest_hash, manifest_json) VALUES (?, ?)`)
+      .run(manifestHash, manifestText)
+  }
+
+  #appendEvents(
+    addressKey: string,
+    head: HeadRow,
+    request: Pick<CommitRoundRequest, 'address' | 'nextTick' | 'transactionId' | 'events'>,
+  ) {
+    let previousHash = head.event_hash
+    const eventHashes: WorldHash[] = []
+    for (const [eventOrdinal, draft] of request.events.entries()) {
+      const seq = head.head_seq + eventOrdinal + 1
+      const eventHash = hashWorldJson('world-event-envelope', {
+        address: request.address,
+        seq,
+        tick: request.nextTick,
+        eventType: draft.eventType,
+        eventVersion: draft.eventVersion,
+        data: draft.data,
+        previousHash,
+        transactionId: request.transactionId,
+        eventOrdinal,
+      })
+      this.#db
+        .prepare(
+          `
+          INSERT INTO events(address_key, seq, tick, event_type, event_version, data_json, previous_hash, event_hash, transaction_id, event_ordinal)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        )
+        .run(
+          addressKey,
+          seq,
+          request.nextTick,
+          draft.eventType,
+          draft.eventVersion,
+          worldJsonText(draft.data),
+          previousHash,
+          eventHash,
+          request.transactionId,
+          eventOrdinal,
+        )
+      previousHash = eventHash
+      eventHashes.push(eventHash)
+    }
+    this.faultInjector?.hit('store.after-event-insert')
+    return { eventHashes, previousHash }
+  }
+
+  #insertCommit(
+    addressKey: string,
+    request: Pick<CommitRoundRequest, 'transactionId' | 'roundId' | 'expectedHeadSeq' | 'expectedTick' | 'nextTick'>,
+    requestHash: WorldHash,
+    finalHeadSeq: number,
+    bundleHash: WorldHash,
+    authorityHash: WorldHash | null,
+  ) {
+    this.#db
+      .prepare(
+        `
+        INSERT INTO round_commits(transaction_id, address_key, request_hash, round_id, base_head_seq, base_tick, head_seq, tick, bundle_hash, authority_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        request.transactionId,
+        addressKey,
+        requestHash,
+        request.roundId,
+        request.expectedHeadSeq,
+        request.expectedTick,
+        finalHeadSeq,
+        request.nextTick,
+        bundleHash,
+        authorityHash,
+      )
+  }
+
+  /** 冷升级独占一个 Tick，修订与全部增量初始化共用同一原子提交。 */
+  upgradeBranchManifest(request: UpgradeBranchManifestRequest): UpgradeBranchManifestResult {
+    const {
+      address,
+      transactionId,
+      roundId,
+      correlationId,
+      expectedHeadSeq,
+      expectedTick,
+      fromManifestHash,
+      toManifestHash,
+      toManifest,
+    } = request
+    const key = worldAddressKey(address)
+    if (hashWorldJson('compiled-world-manifest', toManifest) !== toManifestHash)
+      throw new TypeError('toManifestHash does not match manifest')
+    const additional = request.additionalInitialEvents ?? []
+    const layers = request.layers ?? (toManifest as CompiledWorldManifestV10).contentPack?.composedLayers ?? []
+    const requestHash = hashWorldJson('world-manifest-upgrade-request', {
+      address,
+      transactionId,
+      roundId,
+      expectedHeadSeq,
+      expectedTick,
+      fromManifestHash,
+      toManifestHash,
+      layers,
+      additionalInitialEvents: additional,
+    })
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      this.#assertRuntime(key)
+      const replay = this.#db
+        .prepare('SELECT request_hash FROM round_commits WHERE transaction_id=?')
+        .get(transactionId)
+      if (replay) {
+        if (replay.request_hash !== requestHash)
+          failWorld({
+            errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+            category: 'admission',
+            message: 'transactionId is already bound to another request',
+            retryable: false,
+            address,
+            roundId,
+            correlationId,
+          })
+        const committed = this.#committedRound(address, transactionId)
+        if (!committed) this.#invalidCommittedRound(address, transactionId, 'missing upgrade transaction')
+        const { revisionId, upgradeKind } = upgradeData(committed.events[0]!)
+        this.#db.exec('COMMIT')
+        return {
+          status: 'already_upgraded',
+          headSeq: committed.headSeq,
+          tick: committed.tick,
+          bundleHash: committed.bundleHash,
+          manifestHash: toManifestHash,
+          revisionId,
+          upgradeKind,
+        }
+      }
+      this.#assertAdmissionOpen(key, correlationId, address)
+      this.#assertWriterLease(key, request)
+      if (this.hasAcceptedPlayerWork(address) || this.hasPendingCriticalDelivery(address))
+        failWorld({
+          errorCode: 'BRANCH_DRAINING',
+          category: 'admin',
+          message: 'manifest upgrade requires no pending player work or critical delivery',
+          retryable: true,
+          address,
+          roundId,
+          correlationId,
+        })
+      const head = this.#headRow(key)
+      if (head.head_seq !== expectedHeadSeq || head.tick !== expectedTick)
+        failWorld({
+          errorCode: 'WRITER_LEASE_LOST',
+          category: 'runtime',
+          message: 'branch head changed before manifest upgrade',
+          retryable: true,
+          address,
+          roundId,
+          correlationId,
+        })
+      const current = this.#readManifestByKey(key, address, expectedHeadSeq)
+      if (!current || current.manifestHash !== fromManifestHash)
+        throw new TypeError('fromManifestHash does not match active manifest')
+      const history = this.#readEventsByKey(key, 0, expectedHeadSeq, [
+        'entity.upsert',
+        'entity.created',
+        'entity.reparented',
+        'entity.removed',
+        'entity.transferred',
+        'entity.taken',
+        PACK_UPGRADED_EVENT,
+      ])
+      this.#verifyManifest(address, undefined, history)
+      const plan = classifyManifestUpgrade(current.manifest, toManifest, history)
+      if (!plan.compatible || plan.kind === 'breaking')
+        throw new TypeError(
+          'breaking manifest upgrade: ' + plan.issues.map(issue => issue.path + ' ' + issue.message).join(', '),
+        )
+      if (plan.kind === 'unchanged') throw new TypeError('unchanged manifest upgrade')
+      const reserved = new Set([PACK_UPGRADED_EVENT, clockEvent, deferredEvent, mindPolicyEvent, 'world.tick-advanced'])
+      if (additional.some(event => reserved.has(event.eventType)))
+        throw new TypeError('initial event is owned by the core')
+      const {
+        revisionId,
+        kind: upgradeKind,
+        fromPackHash,
+        toPackHash,
+        addedLocationIds,
+        addedEntityIds,
+        addedTemplateIds,
+        addedCharacterIds,
+      } = plan
+      const data = {
+        fromManifestHash,
+        toManifestHash,
+        fromPackHash,
+        toPackHash,
+        revisionId,
+        upgradeKind,
+        ...(addedLocationIds.length && { addedLocationIds }),
+        ...(addedEntityIds.length && { addedEntityIds }),
+        ...(addedTemplateIds.length && { addedTemplateIds }),
+        ...(addedCharacterIds.length && { addedCharacterIds }),
+        ...(layers.length && { layers }),
+      }
+      const events = [{ eventType: PACK_UPGRADED_EVENT, eventVersion: 1, data }, ...plan.initialEvents, ...additional]
+      assertManifestEvents(toManifest, events)
+      this.#storeManifest(address, toManifestHash, toManifest, correlationId)
+      const tick = expectedTick + 1
+      const headSeq = expectedHeadSeq + events.length
+      const { eventHashes, previousHash } = this.#appendEvents(key, head, {
+        address,
+        transactionId,
+        nextTick: tick,
+        events,
+      })
+      const bundleHash = hashWorldJson('world-round-bundle', { address, roundId, tick, eventHashes, outboxHashes: [] })
+      this.#insertCommit(
+        key,
+        { transactionId, roundId, expectedHeadSeq, expectedTick, nextTick: tick },
+        requestHash,
+        headSeq,
+        bundleHash,
+        null,
+      )
+      this.#db
+        .prepare('UPDATE heads SET head_seq=?,tick=?,event_hash=? WHERE address_key=?')
+        .run(headSeq, tick, previousHash, key)
+      this.#db
+        .prepare(
+          `INSERT INTO branch_audit_events(address_key,operation,correlation_id,details_json,operational_time_ms)
+        VALUES (?,'branch.manifest-upgraded',?,?,?)`,
+        )
+        .run(
+          key,
+          correlationId,
+          worldJsonText({ transactionId, roundId, headSeq, tick, bundleHash, ...data }),
+          this.operationalNow(),
+        )
+      this.faultInjector?.hit('store.before-commit')
+      this.#db.exec('COMMIT')
+      return { status: 'upgraded', headSeq, tick, bundleHash, manifestHash: toManifestHash, revisionId, upgradeKind }
+    } catch (error: unknown) {
+      rollbackAndThrow(this.#db, error)
+    }
   }
 
   /** Admission has already succeeded. Recovery and branch barriers must agree about unfinished work. */
@@ -1032,6 +1359,8 @@ export class WorldStore {
     externalSettlement?: ExternalSettlementCommit,
     internal?: typeof clockCommit | typeof deferredCommit | typeof mindPolicyCommit,
   ): Promise<CommitRoundResult> {
+    if (request.events.some(event => event.eventType === PACK_UPGRADED_EVENT))
+      throw new TypeError('pack upgrade is owned by the core')
     if (request.events.length === 0) throw new TypeError('a committed round requires at least one event')
     if (request.nextTick !== request.expectedTick + 1)
       throw new TypeError('a committed round advances exactly one tick')
@@ -1140,44 +1469,7 @@ export class WorldStore {
         if (typeof time !== 'number' || !Number.isSafeInteger(time) || time <= this.logicalTime(request.address))
           throw new RangeError('logical time must advance')
       }
-      let previousHash = head.event_hash
-      const eventHashes: WorldHash[] = []
-      for (const [eventOrdinal, draft] of request.events.entries()) {
-        const seq = head.head_seq + eventOrdinal + 1
-        const eventHash = hashWorldJson('world-event-envelope', {
-          address: request.address,
-          seq,
-          tick: request.nextTick,
-          eventType: draft.eventType,
-          eventVersion: draft.eventVersion,
-          data: draft.data,
-          previousHash,
-          transactionId: request.transactionId,
-          eventOrdinal,
-        })
-        this.#db
-          .prepare(
-            `
-          INSERT INTO events(address_key, seq, tick, event_type, event_version, data_json, previous_hash, event_hash, transaction_id, event_ordinal)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `,
-          )
-          .run(
-            addressKey,
-            seq,
-            request.nextTick,
-            draft.eventType,
-            draft.eventVersion,
-            worldJsonText(draft.data),
-            previousHash,
-            eventHash,
-            request.transactionId,
-            eventOrdinal,
-          )
-        previousHash = eventHash
-        eventHashes.push(eventHash)
-      }
-      this.faultInjector?.hit('store.after-event-insert')
+      const { eventHashes, previousHash } = this.#appendEvents(addressKey, head, request)
 
       const finalHeadSeq = head.head_seq + request.events.length
       const outboxHashes = request.outbox.map(item => {
@@ -1219,25 +1511,7 @@ export class WorldStore {
           )
           .run(request.transactionId, addressKey, request.roundId, authorityHash, authorityText)
       }
-      this.#db
-        .prepare(
-          `
-        INSERT INTO round_commits(transaction_id, address_key, request_hash, round_id, base_head_seq, base_tick, head_seq, tick, bundle_hash, authority_hash)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `,
-        )
-        .run(
-          request.transactionId,
-          addressKey,
-          requestHash,
-          request.roundId,
-          request.expectedHeadSeq,
-          request.expectedTick,
-          finalHeadSeq,
-          request.nextTick,
-          bundleHash,
-          authorityHash,
-        )
+      this.#insertCommit(addressKey, request, requestHash, finalHeadSeq, bundleHash, authorityHash)
       for (const job of cognitiveJobs) {
         const identity = {
           address: request.address,
@@ -1959,7 +2233,7 @@ export class WorldStore {
     if (events.length !== head.headSeq || previousHash !== head.eventHash || tick !== head.tick) {
       this.#invalidBranchIntegrity(address, 'Branch Head does not match the effective Event chain')
     }
-    this.#verifyManifest(address)
+    this.#verifyManifest(address, undefined, events)
     verifyPlayerInputs(this.#db, addressKey)
     const transactions = this.#db
       .prepare(

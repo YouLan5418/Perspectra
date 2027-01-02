@@ -73,14 +73,14 @@ export function runtimeManifestFromStored(value: WorldJsonValue): CompiledWorldM
 
 /** Only a fresh SQLite read is already canonical-checked by parseWorldJson.
  * Never accept a caller-provided value here; validate synchronously before exposing it. */
-export function readRuntimeManifest(store: WorldStore, address: WorldAddress) {
-  const record = WorldStore.readFreshManifest(store, address)
+export function readRuntimeManifest(store: WorldStore, address: WorldAddress, throughSeq?: number) {
+  const record = WorldStore.readFreshManifest(store, address, throughSeq)
   if (record === undefined) return undefined
   return { manifest: validateRuntimeFields(record.manifest), manifestHash: record.manifestHash }
 }
 
-export function requireRuntimeManifest(store: WorldStore, address: WorldAddress) {
-  const record = readRuntimeManifest(store, address)
+export function requireRuntimeManifest(store: WorldStore, address: WorldAddress, throughSeq?: number) {
+  const record = readRuntimeManifest(store, address, throughSeq)
   if (record === undefined) throw new Error('branch runtime has no stored Manifest')
   return record
 }

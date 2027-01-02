@@ -27,6 +27,7 @@ import {
   parsePlayerActionInput,
   readRuntimeManifest,
   requireRuntimeManifest,
+  runtimeManifestFromStored,
   type ActionAffordance,
   type CompiledWorldManifest,
   type CompiledWorldSpec,
@@ -64,6 +65,7 @@ import {
   WriterLeaseService,
   type DeadLetterRecord,
   type PlayerInputStatus,
+  type UpgradeBranchManifestRequest,
 } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import { PlayerInputInterpreter, type PlayerInputInterpretation } from './player-input.ts'
@@ -734,8 +736,9 @@ export class WorldApplication {
     this.#assertOpen()
     const store = new WorldStore(this.options.worldPath)
     try {
-      if (compiled.manifest.contentPack)
-        assertCompatibleContentPackVersion(readRuntimeManifest(store, compiled.manifest.address), compiled.manifest)
+      const { address } = compiled.manifest
+      const current = readRuntimeManifest(store, address)
+      assertCompatibleContentPackVersion(current, compiled.manifest)
       this.#rulebooks.resolve(
         compiled.manifest.rulebook.rulebookId,
         compiled.manifest.rulebook.version,
@@ -748,9 +751,86 @@ export class WorldApplication {
         `activate:${worldAddressKey(compiled.manifest.address)}`,
         this.options.memoryPath,
       )
+      if (current && (current.manifestHash === compiled.manifestHash || store.manifestRevisions(address).length > 1)) {
+        // 冷升级不会重写 Tick 0。重开时沿用原始激活回执，不能借 activate 回退到旧包。
+        if (current.manifestHash !== compiled.manifestHash)
+          failWorld({
+            errorCode: 'IDEMPOTENCY_KEY_CONFLICT',
+            category: 'admission',
+            message: 'world branch is already active with another manifest',
+            retryable: false,
+            address,
+            correlationId: 'activate:' + worldAddressKey(address),
+          })
+        if (
+          hashWorldJson('compiled-world-manifest', compiled.manifest) !== compiled.manifestHash ||
+          hashWorldJson('world-genesis-plan', compiled.genesisEvents) !== compiled.genesisHash
+        )
+          throw new TypeError('compiled manifest or Genesis hash is divergent')
+        store.verifyBranchIntegrity(address)
+        this.#frozenInteractions.adopt(current.manifest, current.manifestHash)
+        const first = store.readEventsRange(address, 0, 1)[0]
+        const activation = first && store.committedRound(first.address, first.transactionId)
+        if (!activation || activation.tick !== 0) throw new Error('missing activation receipt')
+        if (store.readManifest(address, 0)?.manifestHash === current.manifestHash) {
+          const genesis = activation.events.map(({ eventType, eventVersion, data }) => ({
+            eventType,
+            eventVersion,
+            data,
+          }))
+          if (hashWorldJson('world-genesis-plan', genesis) !== compiled.genesisHash)
+            throw new TypeError('world branch is already active with another Genesis plan')
+        }
+        return {
+          status: 'already_active' as const,
+          headSeq: activation.headSeq,
+          tick: 0 as const,
+          bundleHash: activation.bundleHash,
+        }
+      }
       return new WorldBootstrap(store, true, this.#frozenInteractions).activate(compiled)
     } finally {
       store.close()
+    }
+  }
+
+  readManifest(address: WorldAddress, throughSeq?: number) {
+    this.#assertOpen()
+    const store = new WorldStore({ readOnly: this.options.worldPath })
+    try {
+      return readRuntimeManifest(store, address, throughSeq)
+    } finally {
+      store.close()
+    }
+  }
+
+  manifestRevisions(address: WorldAddress, throughSeq?: number) {
+    this.#assertOpen()
+    const store = new WorldStore({ readOnly: this.options.worldPath })
+    try {
+      return store.manifestRevisions(address, throughSeq)
+    } finally {
+      store.close()
+    }
+  }
+
+  async upgradeBranchManifest(request: UpgradeBranchManifestRequest) {
+    this.#assertOpen()
+    const { address } = request
+    const branch = await this.#branch(address)
+    try {
+      const target = runtimeManifestFromStored(request.toManifest)
+      if (hashWorldJson('compiled-world-manifest', target) !== request.toManifestHash)
+        throw new TypeError('toManifestHash does not match manifest')
+      validateApplicationManifest(target, address, request.correlationId, this.options.memoryPath)
+      this.#frozenInteractions.adopt(target, request.toManifestHash)
+      branch.kernel.refreshWriterLease()
+      return branch.store.store.upgradeBranchManifest({
+        ...request,
+        writerFencingToken: branch.kernel.writerLease.fencingToken,
+      })
+    } finally {
+      await this.release(address)
     }
   }
 
@@ -1222,7 +1302,8 @@ export class WorldApplication {
       address,
       'view.affordances',
       branch => {
-        const record = readRuntimeManifest(branch.store.store, address)
+        const asOf = asOfWorldSeq ?? branch.store.store.head(address).headSeq
+        const record = readRuntimeManifest(branch.store.store, address, asOf)
         if (record === undefined) throw new Error('active world has no Manifest')
         const { manifest } = record
         if (
@@ -1239,7 +1320,6 @@ export class WorldApplication {
             address,
           })
         }
-        const asOf = asOfWorldSeq ?? branch.store.store.head(address).headSeq
         const resolver = this.#rulebooks.resolve(
           manifest.rulebook.rulebookId,
           manifest.rulebook.version,
@@ -1289,7 +1369,8 @@ export class WorldApplication {
       address,
       'view.character',
       branch => {
-        const manifest = requireRuntimeManifest(branch.store.store, address).manifest
+        const asOf = asOfWorldSeq ?? branch.store.store.head(address).headSeq
+        const manifest = requireRuntimeManifest(branch.store.store, address, asOf).manifest
         if (
           !manifest.playerBindings.some(
             binding => binding.principalId === principalId && binding.characterId === characterId,
@@ -1305,7 +1386,6 @@ export class WorldApplication {
           })
         }
         return this.#projectionRead(address, `view:${worldAddressKey(address)}:${characterId}`, () => {
-          const asOf = asOfWorldSeq ?? branch.store.store.head(address).headSeq
           return read(new CharacterViewBuilder(branch.store.store), asOf)
         })
       },
