@@ -57,18 +57,20 @@ export function itemIsReachable(
   return worldFactIndex(events).isObjectReachableBy(actorId, entityId, present)
 }
 
+export interface PhysicalWriteAuthority {
+  readonly containers?: ReadonlySet<string>
+  readonly createTemplates?: ReadonlySet<string>
+  readonly removeEntities?: ReadonlySet<string>
+  readonly removeTemplates?: ReadonlySet<string>
+}
+
 /** The physical facts a candidate may state, checked in order against the prefix it would extend. A contradicting
  * custody event in the log would make every later fold of that entity throw, so it must never get there. */
 export function assertPhysicalEffects(input: {
   readonly manifest: Pick<CompiledWorldManifest, 'characters' | 'locations' | 'entities' | 'entityTemplates'>
   readonly events: readonly RulebookEvent[]
   readonly drafts: readonly WorldEventDraft[]
-  readonly writeAuthority?: {
-    readonly containers?: ReadonlySet<string>
-    readonly createTemplates?: ReadonlySet<string>
-    readonly removeEntities?: ReadonlySet<string>
-    readonly removeTemplates?: ReadonlySet<string>
-  }
+  readonly writeAuthority?: PhysicalWriteAuthority
   /** The bound actor of an immediate round; only they can walk. Omitted for a rule layer's own proposal. */
   readonly actorId?: string | undefined
   /** Others the caller lets this round move, such as the participants an activity result sends home. */

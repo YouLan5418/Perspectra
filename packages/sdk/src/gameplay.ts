@@ -135,6 +135,8 @@ export type GameplayEffect =
       readonly appearance?: string
       readonly name?: string
       readonly access?: { readonly open: boolean; readonly transparent: boolean }
+      /** 可选外部权威对象引用，用于跨回执与重放的外部实体幂等去重。 */
+      readonly externalRef?: { readonly capability: string; readonly externalId: string }
     }
   | {
       readonly kind: 'object'
@@ -543,6 +545,15 @@ export interface GameplayDefinition<
   readonly afterAction?: (input: GameplayAfterActionInput<TState, WorldJsonValue>) => readonly GameplayEffect[]
   readonly activityHooks?: readonly GameplayActivityHook<TState>[]
   readonly onCycleEnd?: (input: GameplayCycleEndInput<TState>) => readonly GameplayEffect[]
+  /** 可选按逻辑时间推进的确定性领域到期结算钩子（如作物成熟、制作完工、日程切换）。 */
+  readonly onTimeElapsed?: (input: {
+    readonly fromTime: number
+    readonly toTime: number
+    readonly elapsed: number
+    readonly state: Readonly<StatusTruth>
+    readonly world: Readonly<WorldJsonObject>
+    readonly activities: Readonly<Record<string, Readonly<ActivityState>>>
+  }) => readonly GameplayEffect[]
   /** Optional pure wakeup sources. Nominations only propose opportunities and owned stimulus sequences. */
   readonly wakeupSources?: readonly WakeupSource[]
   /** Explicit physical resources a trusted rule may affect beyond the acting character. */

@@ -32,7 +32,7 @@ import {
   type DeferredDue,
 } from './deferred-state.ts'
 import { hasProjection, inOrder, mountedWriter, type BranchInput } from './logical-order.ts'
-import { assertPhysicalEffects } from './item-effects.ts'
+import { assertPhysicalEffects, type PhysicalWriteAuthority } from './item-effects.ts'
 import { isRuntimeEvent, PACK_UPGRADED_EVENT } from '../store/runtime-events.ts'
 
 /** A committed prefix supplied to host adjudication, with no database or write capability. */
@@ -48,8 +48,25 @@ export interface WorldRoundEffects {
   readonly authority: WorldJsonObject
   /** Characters besides the bound player these effects may move: the participants an activity result names. */
   readonly allowedMovers?: readonly string[]
+  /** 可选物理写权集合，供受控领域规则、到期结算或外部回执通过 Core 物理终审。 */
+  readonly writeAuthority?: PhysicalWriteAuthority
   readonly externalSettlement?: ExternalSettlementCommit
 }
+
+/** 逻辑时钟推进时的到期领域结算快照：events 含当前前缀及本批已产生的到期草稿。 */
+export interface ElapsedDomainSnapshot {
+  readonly head: WorldRoundSnapshot['head']
+  readonly manifest: CompiledWorldManifest
+  readonly manifestHash: WorldHash
+  readonly events: readonly RulebookEvent[]
+}
+
+/** 逻辑时钟推进时的到期领域结算钩子：只读消费提交前缀并返回纯草稿，由 Core 与时钟推进原子落盘。 */
+export type ElapsedDomainSettlement = (
+  snapshot: ElapsedDomainSnapshot,
+  fromTime: number,
+  toTime: number,
+) => Pick<WorldRoundEffects, 'events' | 'allowedMovers' | 'writeAuthority'> | undefined
 
 export interface ClockInput extends BranchInput {
   readonly leases: WriterLeaseService
@@ -94,7 +111,11 @@ export function hasDueEffects({ store, address }: BranchInput, target?: number):
 
 /** Called inside the caller's ordered slot. A checkpoint and all effects through it form one Round.
  * Set iteration plus stable sort preserves registration order for ties. */
-export async function settleDueEffects(input: ClockInput, target?: number): Promise<void> {
+export async function settleDueEffects(
+  input: ClockInput,
+  target?: number,
+  resolveElapsed?: ElapsedDomainSettlement,
+): Promise<void> {
   const { store, address } = input
   const scope = store[branchScope](address)
   const effects = pending.get(scope)
@@ -114,7 +135,14 @@ export async function settleDueEffects(input: ClockInput, target?: number): Prom
   try {
     await commitWorldRound(
       { store, address, leases: input.leases, signal: input.signal, owner },
-      { due, time, previousHash: head.eventHash, advance: time > now },
+      {
+        due,
+        fromTime: now,
+        time,
+        previousHash: head.eventHash,
+        advance: time > now,
+        ...(time > now && resolveElapsed ? { resolveElapsed } : {}),
+      },
     )
     forget()
   } catch (error) {
@@ -124,8 +152,12 @@ export async function settleDueEffects(input: ClockInput, target?: number): Prom
   }
 }
 
-export function advanceLogicalTime(input: ClockInput, target: number): Promise<void> {
-  return inOrder(input, () => settleDueEffects(input, target))
+export function advanceLogicalTime(
+  input: ClockInput,
+  target: number,
+  resolveElapsed?: ElapsedDomainSettlement,
+): Promise<void> {
+  return inOrder(input, () => settleDueEffects(input, target, resolveElapsed))
 }
 
 /** Avoid queueing speculative reads behind other models when the clock has no outstanding work. */
@@ -149,10 +181,12 @@ type Adjudicate = (
   snapshot: WorldRoundSnapshot,
 ) => WorldRoundEffects | undefined | Promise<WorldRoundEffects | undefined>
 interface ClockBatch {
+  readonly fromTime: number
   readonly time: number
   readonly previousHash: string
   readonly advance: boolean
   readonly due: readonly (DueEffect | DeferredDue)[]
+  readonly resolveElapsed?: ElapsedDomainSettlement
 }
 
 /** Internal commands use the same ordered, fenced prefix as immediate rounds. */
@@ -343,7 +377,10 @@ async function writeWorldRound(
       head,
       manifest,
       manifestHash: record.manifestHash,
-      events: clock?.due.length === 0 ? [] : store.readEventPrefix(address, head.headSeq),
+      events:
+        clock !== undefined && clock.due.length === 0 && clock.resolveElapsed === undefined
+          ? []
+          : store.readEventPrefix(address, head.headSeq),
       prior: clock ? undefined : store.readRoundAuthority(address, brandId(owner, 'TransactionId')),
     }
     let effects: (WorldRoundEffects & { intent?: Omit<CommitIntent, 'transactionId'> | undefined }) | undefined
@@ -356,10 +393,10 @@ async function writeWorldRound(
       )
     } else {
       if (head.eventHash !== adjudicate.previousHash) throw new Error('clock prefix changed before settlement')
-      const { due, time } = adjudicate
+      const { due, fromTime, time, resolveElapsed } = adjudicate
       const events: WorldEventDraft[] = []
+      const prefix: RulebookEvent[] = [...snapshot.events]
       if (due.length) {
-        const prefix: RulebookEvent[] = [...snapshot.events]
         for (const effect of due) {
           if ('change' in effect) {
             // A preceding proposal in this very batch can replace or remove a grant.
@@ -385,7 +422,24 @@ async function writeWorldRound(
           prefix.push(...drafts)
         }
       }
-      effects = { events, authority: { source: 'logical-time', time, dueAt: due.map(effect => effect.dueAt) } }
+      const elapsedResult = resolveElapsed
+        ? resolveElapsed(
+            { head: snapshot.head, manifest: snapshot.manifest, manifestHash: snapshot.manifestHash, events: prefix },
+            fromTime,
+            time,
+          )
+        : undefined
+      if (elapsedResult) {
+        if (elapsedResult.events.some(draft => draft.eventType === deferredEvent))
+          throw new TypeError('deferred work is owned by the core')
+        events.push(...elapsedResult.events)
+      }
+      effects = {
+        events,
+        ...(elapsedResult?.allowedMovers ? { allowedMovers: elapsedResult.allowedMovers } : {}),
+        ...(elapsedResult?.writeAuthority ? { writeAuthority: elapsedResult.writeAuthority } : {}),
+        authority: { source: 'logical-time', fromTime, time, dueAt: due.map(effect => effect.dueAt) },
+      }
     }
     input.signal?.throwIfAborted()
     if (!current(head)) throw new Error('branch runtime expired')
@@ -487,6 +541,7 @@ export function validateWorldRoundEffects(
     manifest: snapshot.manifest,
     events: snapshot.events,
     drafts: effects.events,
+    ...(effects.writeAuthority ? { writeAuthority: effects.writeAuthority } : {}),
     actorId: actorId,
     allowedMovers: effects.allowedMovers,
   })

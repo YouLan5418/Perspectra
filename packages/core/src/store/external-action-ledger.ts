@@ -37,6 +37,8 @@ export interface ExternalActionIntent {
   readonly baseSeq: number
   readonly deadlineMs: number
   readonly asyncReceipt: boolean
+  /** 可选冲突资源集（例如 locomotion / inventory / speech）；省略时回退为按整个能力粒度互斥。 */
+  readonly conflictResources?: readonly string[]
 }
 export interface ExternalActionEntry extends ExternalActionIntent {
   readonly dispatch: 'intent' | 'queued' | 'terminal'

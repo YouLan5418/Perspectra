@@ -10,6 +10,8 @@ export interface CapabilityMethod {
   readonly reservationOnly?: true
   /** Time to receive an outcome (or fast queue acceptance), 100–20,000 ms. Defaults to 10 seconds. */
   readonly timeoutMs?: number
+  /** 外部写操作的冲突资源集（如 locomotion / inventory / speech）；省略时按整个能力粒度互斥隔离。 */
+  readonly conflictResources?: readonly string[]
 }
 /** Only completed reaches the pack's resolver. Rejected confirms the authority applied no effect. */
 export type CapabilityOutcome =
@@ -22,6 +24,8 @@ export interface CapabilityObservation {
   readonly text: string
   /** Omission never gives a character an extra opportunity. */
   readonly stimulateCharacterIds?: readonly string[]
+  /** 绑定单一私有接收主体（须在包策略与能力授权范围内）；严禁抄送同场景其他角色或玩家。 */
+  readonly privateRecipientId?: string
 }
 export type CapabilitySubmissionReceipt =
   | {
@@ -103,12 +107,19 @@ export interface CapabilityService {
   /** Additional operator restriction; never expands the pack's role grant. */
   permitsActor?(method: string, actorId: string): boolean
   readContext?(key: string, actorId: string, activityId: string): CapabilityContextSnapshot | undefined
+  /** 可选停写排空式协同检查点钩子；仅实现该钩子的外部写能力才允许开放故事节点保存与历史恢复。 */
+  readonly checkpoint?: {
+    capture(checkpointId: string, signal: AbortSignal): Promise<{ readonly token: string; readonly digest: string }>
+    restore(checkpointId: string, token: string, digest: string, signal: AbortSignal): Promise<void>
+  }
   close(): Promise<void>
 }
 export interface CapabilityProvider {
   readonly id: string
   readonly version: string
   readonly methods: Readonly<Record<string, CapabilityMethod>>
+  /** 声明该能力支持停写排空式协同检查点。 */
+  readonly supportsCheckpoint?: boolean
   /** Called once per opened world with the pack's declared config. */
   readonly open: (world: CapabilityWorld, config: WorldJsonObject) => Promise<CapabilityService>
 }
@@ -116,6 +127,7 @@ export interface CapabilityListing {
   readonly id: string
   readonly version: string
   readonly methods: Readonly<Record<string, CapabilityMethod>>
+  readonly supportsCheckpoint?: boolean
 }
 /** `ctx.capabilities`: asynchronous abilities a pack's rules can call. */
 export interface CapabilitiesApi {

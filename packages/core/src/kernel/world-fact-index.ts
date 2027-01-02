@@ -26,6 +26,7 @@ export interface ObjectFact {
   readonly templateId?: string
   readonly name?: string
   readonly access?: ObjectAccess
+  readonly externalRef?: { readonly capability: string; readonly externalId: string }
 }
 
 export interface ActorFact {
@@ -53,7 +54,7 @@ export function objectFact(
   kind: string,
   parent: ObjectParent,
   access?: ObjectAccess,
-  metadata?: Pick<ObjectFact, 'templateId' | 'name'>,
+  metadata?: Pick<ObjectFact, 'templateId' | 'name' | 'externalRef'>,
 ): ObjectFact {
   return Object.freeze({
     entityId,
@@ -63,6 +64,7 @@ export function objectFact(
     locationId: parent.kind === 'location' ? parent.id : null,
     ...(metadata?.name !== undefined && { name: metadata.name }),
     ...(metadata?.templateId !== undefined && { templateId: metadata.templateId }),
+    ...(metadata?.externalRef !== undefined && { externalRef: Object.freeze({ ...metadata.externalRef }) }),
     ...(access && { access: Object.freeze({ ...access }) }),
   })
 }
@@ -131,9 +133,23 @@ function objectAfter(
         return 'entity.upsert cannot change access'
       access = { open: row.open, transparent: row.transparent }
     }
+    let externalRef = state?.externalRef
+    if (data.externalRef !== undefined) {
+      if (type !== 'entity.created') return 'only entity.created may declare externalRef'
+      const ref = worldJsonObject(data.externalRef)
+      if (
+        typeof ref?.capability !== 'string' ||
+        !ref.capability.trim() ||
+        typeof ref.externalId !== 'string' ||
+        !ref.externalId.trim()
+      )
+        return malformed
+      externalRef = { capability: ref.capability, externalId: ref.externalId }
+    }
     return objectFact(entityId, data.kind, parent, access, {
       ...(templateId !== undefined && { templateId }),
       ...(name !== undefined && { name }),
+      ...(externalRef !== undefined && { externalRef }),
     })
   }
   if (!state) return invalid
@@ -259,6 +275,8 @@ export interface WorldFactIndex extends Readonly<ReturnType<typeof objectPercept
   readonly assertValid: () => void
   readonly isTombstone: (entityId: string) => boolean
   readonly liveObjectCount: () => number
+  readonly objectByExternalRef: (capability: string, externalId: string) => ObjectFact | undefined
+  readonly hasExternalRef: (capability: string, externalId: string) => boolean
   readonly childrenOf: (parent: ObjectParent) => readonly ObjectFact[]
   readonly visibleChildrenOf: (
     actorId: string,
@@ -273,7 +291,12 @@ interface Snapshot {
   objects: Map<string, ObjectFact | string>
   children: Map<string, Set<string>>
   tombstones: Set<string>
+  externalRefs: Map<string, string>
   firstError?: string
+}
+
+function externalRefKey(capability: string, externalId: string) {
+  return capability + '\u001f' + externalId
 }
 
 function parentKey(parent: ObjectParent) {
@@ -353,6 +376,11 @@ function step(state: Snapshot, event: RulebookEvent, previous?: Snapshot, candid
     ? `cannot reuse tombstoned entity: ${entityId}`
     : objectAfter(current, entityId, type, data)
   if (next === null && state.children.get('entity:' + entityId)?.size) next = 'cannot remove a non-empty container'
+  if (next && typeof next !== 'string' && type === 'entity.created' && next.externalRef) {
+    const refKey = externalRefKey(next.externalRef.capability, next.externalRef.externalId)
+    if (state.externalRefs.has(refKey))
+      next = `duplicate external object ref: ${next.externalRef.capability}/${next.externalRef.externalId}`
+  }
   if (next && typeof next !== 'string' && !sameParent(next.parent, current?.parent)) {
     if (!current && state.objects.size >= MAX_LIVE_ENTITIES) next = 'live entity limit exceeded'
     else next = placementError(state, next) ?? next
@@ -361,9 +389,15 @@ function step(state: Snapshot, event: RulebookEvent, previous?: Snapshot, candid
   if (typeof next === 'string') {
     if (candidate) throw new TypeError(next)
     state.firstError ??= next
-  } else if (!current || !next || !sameParent(current.parent, next.parent)) {
-    if (current) editChildren(state, previous, current.parent).delete(entityId)
-    if (next) editChildren(state, previous, next.parent).add(entityId)
+  } else {
+    if (!current || !next || !sameParent(current.parent, next.parent)) {
+      if (current) editChildren(state, previous, current.parent).delete(entityId)
+      if (next) editChildren(state, previous, next.parent).add(entityId)
+    }
+    if (next && type === 'entity.created' && next.externalRef) {
+      if (state.externalRefs === previous?.externalRefs) state.externalRefs = new Map(state.externalRefs)
+      state.externalRefs.set(externalRefKey(next.externalRef.capability, next.externalRef.externalId), entityId)
+    }
   }
   if (state.objects === previous?.objects) state.objects = new Map(state.objects)
   if (next === null) {
@@ -400,6 +434,12 @@ function readIndex(state: Snapshot): WorldFactIndex {
     },
     isTombstone: (id: string) => state.tombstones.has(id),
     liveObjectCount: () => state.objects.size,
+    objectByExternalRef: (capability: string, externalId: string) => {
+      const entityId = state.externalRefs.get(externalRefKey(capability, externalId))
+      return entityId === undefined ? undefined : object(entityId)
+    },
+    hasExternalRef: (capability: string, externalId: string) =>
+      state.externalRefs.has(externalRefKey(capability, externalId)),
     childrenOf,
     visibleChildrenOf(
       actorId: string,
@@ -419,7 +459,7 @@ function readIndex(state: Snapshot): WorldFactIndex {
 const fold = foldEvents<{ state: Snapshot; index: WorldFactIndex }>((previous, events, start) => {
   const state: Snapshot = previous
     ? { ...previous.state }
-    : { actors: new Map(), objects: new Map(), children: new Map(), tombstones: new Set() }
+    : { actors: new Map(), objects: new Map(), children: new Map(), tombstones: new Set(), externalRefs: new Map() }
   for (let i = start; i < events.length; i++) step(state, events[i]!, previous?.state)
   return { state, index: readIndex(state) }
 })

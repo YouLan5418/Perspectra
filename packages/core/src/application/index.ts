@@ -15,6 +15,8 @@ export * from './recent-execution-context.ts'
 export {
   executeWorldRound,
   validateWorldRoundEffects,
+  type ElapsedDomainSettlement,
+  type ElapsedDomainSnapshot,
   type WorldRoundSnapshot,
   type WorldRoundEffects,
 } from './world-round-execution.ts'

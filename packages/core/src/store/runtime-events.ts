@@ -119,7 +119,7 @@ export function isRuntimeEvent({ eventType, eventVersion, data }: WorldEventDraf
 
   if (eventType === 'entity.created') {
     jsonKeysAt(row, eventType, ['entityId', 'templateId', 'kind', 'parent'], {
-      optional: ['name', 'access', 'characterId', 'interactionId', 'sourceModuleId'],
+      optional: ['name', 'access', 'characterId', 'interactionId', 'sourceModuleId', 'externalRef'],
     })
     jsonTextAt(row.entityId, `${eventType}.entityId`)
     jsonTextAt(row.templateId, `${eventType}.templateId`)
@@ -130,6 +130,12 @@ export function isRuntimeEvent({ eventType, eventVersion, data }: WorldEventDraf
     if (row.characterId !== undefined) jsonTextAt(row.characterId, `${eventType}.characterId`)
     if (row.interactionId !== undefined) jsonTextAt(row.interactionId, `${eventType}.interactionId`)
     if (row.sourceModuleId !== undefined) jsonTextAt(row.sourceModuleId, `${eventType}.sourceModuleId`)
+    if (row.externalRef !== undefined) {
+      const ref = jsonObjectAt(row.externalRef, `${eventType}.externalRef`)
+      jsonKeysAt(ref, `${eventType}.externalRef`, ['capability', 'externalId'])
+      jsonTextAt(ref.capability, `${eventType}.externalRef.capability`)
+      jsonTextAt(ref.externalId, `${eventType}.externalRef.externalId`)
+    }
     return true
   }
 
