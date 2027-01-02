@@ -26,9 +26,17 @@ import {
   type WorldComposition,
 } from './official-bundle.ts'
 import { readPluginSet } from './runtime/plugin-set.ts'
-import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
+import {
+  checkStoryVersion,
+  readStoryNodes,
+  restoreStoryNode,
+  storyId,
+  validStoryRevision,
+  type StoryNode,
+} from './story-nodes.ts'
+import { isRevisionHash } from './runtime/revision-store.ts'
 import { storyParent, storyPrefix } from './story-position.ts'
-import { validateStorySnapshot } from './story-share.ts'
+import { requireRevisionPack, validateStorySnapshot, type StoryRevisionOptions } from './story-share.ts'
 
 export interface BackupLine {
   id: string
@@ -114,7 +122,7 @@ function validateManifest(raw: unknown): Backup {
   const tree = record(b.tree)
   keys(tree, ['name', 'packHash', 'currentStorylineId', 'storylines'])
   label(tree.name)
-  if (typeof tree.packHash !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(tree.packHash)) fail()
+  if (!isRevisionHash(tree.packHash)) fail()
   if (
     !Array.isArray(tree.storylines) ||
     !tree.storylines.length ||
@@ -159,6 +167,8 @@ function validateManifest(raw: unknown): Backup {
       'headSeq',
       'tick',
       'packHash',
+      ...(n.manifestHash === undefined ? [] : ['manifestHash']),
+      ...(n.worldId === undefined ? [] : ['worldId']),
       'parentNodeId',
       'files',
       'memoryProvider',
@@ -170,7 +180,8 @@ function validateManifest(raw: unknown): Backup {
     if (
       !lines.has(String(entry.lineId)) ||
       nodes.has(String(n.id)) ||
-      n.packHash !== tree.packHash ||
+      !isRevisionHash(n.packHash) ||
+      !validStoryRevision(n) ||
       typeof n.createdAt !== 'string' ||
       !Number.isFinite(Date.parse(n.createdAt)) ||
       !Number.isSafeInteger(n.headSeq) ||
@@ -264,6 +275,7 @@ async function validateNodes(
   check: string,
   packPath: string,
   composition: WorldComposition,
+  options?: StoryRevisionOptions,
 ) {
   const prefixes = new Map<string, { full: string; parent: string } & ReturnType<typeof storyPrefix>>()
   const nodes = new Map(b.nodes.map(e => [e.node.id, e.node]))
@@ -290,7 +302,7 @@ async function validateNodes(
     )
       throw new Error('无长期记忆提供者不得携带长期档案。')
     const ancestor = entry.node.parentNodeId ? nodes.get(entry.node.parentNodeId) : undefined
-    await validateStorySnapshot(path, entry.node, packPath, composition, ancestor)
+    await validateStorySnapshot(path, entry.node, packPath, composition, ancestor, options)
     const db = new DatabaseSync(sqliteFilePath(join(path, 'world.sqlite')), { readOnly: true })
     try {
       const earlier = history.get(entry.lineId) ?? []
@@ -331,6 +343,7 @@ export async function exportStoryTree(
   destination: string,
   packPath: string,
   composition = assembleRoleplay(),
+  options?: StoryRevisionOptions,
 ): Promise<void> {
   if (extname(destination) !== '.perspectra-backup') throw new Error('整树备份须使用 .perspectra-backup 扩展名。')
   if (existsSync(destination)) throw new Error('目标文件已存在，请选择新文件名。')
@@ -376,7 +389,7 @@ export async function exportStoryTree(
   const temporary = join(dirname(destination), '.' + randomUUID() + '.backup-tmp'),
     check = temporary + '.check'
   try {
-    await validateNodes(b, objects, check, packPath, composition)
+    await validateNodes(b, objects, check, packPath, composition, options)
     b.objects = [...objects].map(([hash, bytes]) => ({ hash, size: bytes.length, data: bytes.toString('base64') }))
     decodeObjects(b) // Apply the same expansion limits before publishing an export.
     const json = JSON.stringify(b)
@@ -394,6 +407,7 @@ export async function importStoryTree(
   packPath: string,
   packHash: string,
   composition = assembleRoleplay(),
+  options?: StoryRevisionOptions,
 ): Promise<{ id: string; tree: BackupTree }> {
   let raw: unknown
   try {
@@ -403,14 +417,20 @@ export async function importStoryTree(
     throw error
   }
   const b = validateManifest(raw)
-  if (b.tree.packHash !== packHash) throw new Error('备份需要内容完全相同的游戏包；请先载入对应游戏包。')
+  if (b.tree.packHash !== packHash)
+    await requireRevisionPack(
+      b.tree.packHash,
+      composition,
+      options,
+      '备份需要内容完全相同的游戏包；请先载入对应游戏包。',
+    )
   const objects = decodeObjects(b),
     id = randomUUID(),
     temporary = join(instancesRoot, '.' + id),
     target = join(instancesRoot, id)
   mkdirSync(temporary, { recursive: true })
   try {
-    await validateNodes(b, objects, join(temporary, '.check'), packPath, composition)
+    await validateNodes(b, objects, join(temporary, '.check'), packPath, composition, options)
     rmSync(join(temporary, '.check'), { recursive: true })
     for (const entry of b.nodes) {
       const nodeRoot = join(backupLineDirectory(temporary, entry.lineId), 'story-nodes', entry.node.id)
@@ -424,7 +444,9 @@ export async function importStoryTree(
         head = own.at(-1)?.id ?? line.parentNodeId!
       const owner = b.nodes.find(e => e.node.id === head)!
       const staging = join(temporary, '.restore-' + line.id)
-      restoreStoryNode(backupLineDirectory(temporary, owner.lineId), head, staging, packHash)
+      restoreStoryNode(backupLineDirectory(temporary, owner.lineId), head, staging, owner.node.packHash, {
+        allowRevisionRestore: Boolean(options?.resolveRevisionPack),
+      })
       mkdirSync(lineRoot, { recursive: true })
       for (const file of [...FILES, 'rebuild-memory.json'])
         copyFileSync(join(staging, file), join(lineRoot, file), constants.COPYFILE_EXCL)

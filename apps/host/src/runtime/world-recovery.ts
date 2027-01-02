@@ -5,7 +5,7 @@ import type { WorldStore } from '@perspectra/core/store'
 import type { MemoryInstance } from '@perspectra/sdk'
 import type { CharacterId, WorldAddress, WorldJsonObject } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from '../official-bundle.ts'
-import { readTailSelection } from '../tail-storage.ts'
+import { readRevisionHead, readTailSelection } from '../tail-storage.ts'
 import type { WorldHostOptions } from './world-runtime.ts'
 
 /** Run only at mount, once gameplay is registered and before the first projection or tail snapshot.
@@ -58,9 +58,15 @@ export async function restoreStoryMemory(
   const rebuild = JSON.parse(readFileSync(rebuildPath, 'utf8')) as {
     headSeq: number
     packHash: string
+    manifestHash?: string
     memoryProvider?: string
   }
   if (rebuild.packHash !== packHash) throw new Error('故事线记忆恢复需要原游戏包。')
+  if (
+    rebuild.manifestHash !== undefined &&
+    rebuild.manifestHash !== readRevisionHead(directory, address).activeManifestHash
+  )
+    throw new Error('故事线记忆恢复与快照的生效清单不一致。')
   const head = await application.head(address)
   if (head.headSeq !== rebuild.headSeq) throw new Error('故事节点的世界前缀不一致。')
   // Restoring derived archives must not hold a world writer across file installation.

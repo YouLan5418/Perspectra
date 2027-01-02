@@ -14,8 +14,32 @@ import {
 } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { brandId, type SessionId, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
-import { sqliteFilePath, SessionDeliveryAdapter, WorldOutbox, WorldStore } from '@perspectra/core/store'
+import {
+  brandId,
+  hashWorldJson,
+  jsonHashAt,
+  worldAddressKey,
+  type SessionId,
+  type WorldAddress,
+  type WorldJsonObject,
+} from '@perspectra/sdk/contracts'
+import {
+  PACK_UPGRADED_EVENT,
+  readPragmaInteger,
+  sqliteFilePath,
+  supportsNoticeSchema,
+  WORLD_APPLICATION_ID,
+  WORLD_SCHEMA_VERSION,
+  SessionDeliveryAdapter,
+  WorldOutbox,
+  WorldStore,
+} from '@perspectra/core/store'
+import { runtimeManifestFromStored } from '@perspectra/core/kernel'
+import { WorldExecutionEngine, type WorldRoundSnapshot } from '@perspectra/core'
+import { createWorldInstanceScope } from '@perspectra/core/runtime'
+import { Context } from '@deepseek-ai/cordis'
+import { GameplayRuntime } from './gameplay/gameplay-runtime.ts'
+import { isRevisionHash, type RevisionPackResolver } from './runtime/revision-store.ts'
 import { compileWorldPackSource, type CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { interactionPackageDescription } from '@perspectra/sdk/contracts'
 import { CORE_MEMORY_ID } from './official-bundle.ts'
@@ -25,14 +49,26 @@ import { OperationRegistry } from './gameplay/operation-registry.ts'
 import { availableGameplayServices } from './gameplay/required-services.ts'
 import { loadStatusSource } from './runtime/status-source.ts'
 import { preflightGameplay, preflightStatus } from './runtime/gameplay-preflight.ts'
-import { assertSavedPackContent, generatedStatusModuleSources, loadPackContent } from './runtime/pack-content.ts'
+import {
+  assertSavedPackContent,
+  generatedStatusModuleSources,
+  loadPackContent,
+  type PackContent,
+} from './runtime/pack-content.ts'
 import { PLUGIN_SET_FILE, readPluginSet } from './runtime/plugin-set.ts'
 import { readActivityDefinition } from './official-pack-metadata.ts'
 import { loadActivitySource } from './runtime/activity-source.ts'
 import { assertSavedOperationBindings, collectOperationBindings } from './runtime/operation-binding-recovery.ts'
 import { assembleRoleplay, type WorldComposition } from './official-bundle.ts'
 import { preflightCompiledSave } from './save-preflight.ts'
-import { checkStoryVersion, readStoryNodes, restoreStoryNode, storyId, type StoryNode } from './story-nodes.ts'
+import {
+  checkStoryVersion,
+  readStoryNodes,
+  restoreStoryNode,
+  storyId,
+  validStoryRevision,
+  type StoryNode,
+} from './story-nodes.ts'
 
 // A bounded JSON container replaces ZIP extraction. Only these literal filenames can be written.
 const SHARE_FILES = ['world.sqlite', 'session.sqlite', 'memory-aliases.json', 'core-memory.json', PLUGIN_SET_FILE]
@@ -84,7 +120,7 @@ function decode(path: string): { node: StoryNode; files: Record<string, Buffer> 
   checkStoryVersion(meta.schemaVersion)
   if (
     Object.keys(meta)
-      .filter(key => key !== 'schemaVersion' && key !== 'memoryProvider' && key !== 'noticeCursor')
+      .filter(key => !['schemaVersion', 'memoryProvider', 'noticeCursor', 'manifestHash', 'worldId'].includes(key))
       .sort()
       .join(',') !== 'createdAt,files,headSeq,id,packHash,parentNodeId,tick,title' ||
     !(meta.memoryProvider === undefined || typeof meta.memoryProvider === 'string') ||
@@ -93,7 +129,8 @@ function decode(path: string): { node: StoryNode; files: Record<string, Buffer> 
     meta.title.length > 80 ||
     typeof meta.createdAt !== 'string' ||
     !Number.isFinite(Date.parse(meta.createdAt)) ||
-    typeof meta.packHash !== 'string' ||
+    !isRevisionHash(meta.packHash) ||
+    !validStoryRevision(meta) ||
     !Number.isSafeInteger(meta.headSeq) ||
     Number(meta.headSeq) < 0 ||
     !Number.isSafeInteger(meta.tick) ||
@@ -128,6 +165,184 @@ function decode(path: string): { node: StoryNode; files: Record<string, Buffer> 
   }
   return { node: meta as unknown as StoryNode, files: decoded }
 }
+export interface StoryRevisionOptions {
+  readonly resolveRevisionPack?: RevisionPackResolver
+}
+
+/** Only a single, self-contained branch may be transferred. Follow its committed prefix from Genesis. */
+export function readSnapshotRevision(directory: string) {
+  const db = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; BEGIN')
+    const version = readPragmaInteger(db, 'user_version')
+    if (
+      readPragmaInteger(db, 'application_id') !== WORLD_APPLICATION_ID ||
+      version < 1 ||
+      (version > WORLD_SCHEMA_VERSION && !supportsNoticeSchema(db, version))
+    )
+      throw new Error('故事线数据库标识或版本不符。')
+    const branches = db
+      .prepare(
+        `SELECT b.*, h.head_seq, a.manifest_hash FROM branches b
+      LEFT JOIN heads h USING(address_key) LEFT JOIN branch_activations a USING(address_key) LIMIT 2`,
+      )
+      .all()
+    if (
+      branches.length !== 1 ||
+      branches[0]!.parent_address_key !== null ||
+      !Number.isSafeInteger(branches[0]!.head_seq) ||
+      db.prepare('SELECT count(*) AS n FROM branch_activations').get()?.n !== 1
+    )
+      throw new Error('故事节点需要唯一已激活的世界分支。')
+    const branch = branches[0]!
+    const address: WorldAddress = {
+      tenantId: brandId(String(branch.tenant_id), 'TenantId'),
+      worldId: brandId(String(branch.world_id), 'WorldId'),
+      branchId: brandId(String(branch.branch_id), 'BranchId'),
+    }
+    const key = worldAddressKey(address)
+    if (key !== branch.address_key) throw new Error('故事节点的世界分支不一致。')
+    const lookup = db.prepare('SELECT manifest_json FROM world_manifests WHERE manifest_hash=?')
+    function readManifest(hash: unknown) {
+      const activeManifestHash = jsonHashAt(hash, 'manifestHash')
+      const record = lookup.get(activeManifestHash)
+      if (!record) throw new Error('故事节点缺少所需修订清单。')
+      const manifest = runtimeManifestFromStored(JSON.parse(String(record.manifest_json)))
+      if (
+        hashWorldJson('compiled-world-manifest', manifest) !== activeManifestHash ||
+        worldAddressKey(manifest.address) !== key
+      )
+        throw new Error('故事节点的修订清单摘要或世界地址不一致。')
+      return {
+        manifest,
+        activeManifestHash,
+        activePackHash: jsonHashAt(manifest.contentPack?.packHash, 'contentPack.packHash'),
+      }
+    }
+    let current = readManifest(branch.manifest_hash)
+    let hasUpgrades = false
+    for (const row of db
+      .prepare(
+        `SELECT event_version, data_json FROM events
+        WHERE address_key=? AND event_type=? AND seq<=? ORDER BY seq`,
+      )
+      .iterate(key, PACK_UPGRADED_EVENT, branch.head_seq!)) {
+      const data = object(JSON.parse(String(row.data_json)))
+      if (
+        row.event_version !== 1 ||
+        data.fromManifestHash !== current.activeManifestHash ||
+        data.fromPackHash !== current.activePackHash ||
+        data.fromPackHash === data.toPackHash ||
+        (data.upgradeKind !== 'cosmetic' && data.upgradeKind !== 'additive') ||
+        typeof data.revisionId !== 'string' ||
+        !data.revisionId.trim()
+      )
+        throw new Error('故事节点的修订升级链不一致。')
+      const next = readManifest(data.toManifestHash)
+      if (
+        data.toPackHash !== next.activePackHash ||
+        next.manifest.contentPack.packId !== current.manifest.contentPack.packId
+      )
+        throw new Error('故事节点的升级目标与修订清单不一致。')
+      current = next
+      hasUpgrades = true
+    }
+    return { address, ...current, hasUpgrades }
+  } finally {
+    db.close()
+  }
+}
+
+async function compileStoryPack(path: string, composition: WorldComposition) {
+  return (await compileWorldPackSource(
+    path,
+    composition.interactionPackages.map(interactionPackageDescription),
+  )) as CompiledWorldPackV5
+}
+
+/** A resolver supplies a directory, never authority to relabel a different compiled pack. */
+export async function requireRevisionPack(
+  hash: string,
+  composition: WorldComposition,
+  options: StoryRevisionOptions | undefined,
+  message: string,
+) {
+  const path = options?.resolveRevisionPack?.(hash)
+  if (!path || (await compileStoryPack(path, composition)).packHash !== hash) throw new Error(message)
+  return path
+}
+
+/** The old gameplay preflight reads only the Genesis manifest. Validate the same plugin state against the active one. */
+async function preflightUpgradedGameplay(
+  directory: string,
+  revision: ReturnType<typeof readSnapshotRevision>,
+  content: PackContent | undefined,
+  composition: WorldComposition,
+): Promise<WorldRoundSnapshot> {
+  const saved = readPluginSet(directory)
+  if (!saved) throw new Error('已有世界缺少 plugin-set.json 插件数据兼容记录。')
+  assertSavedPackContent(saved, content?.compatibility ?? {})
+  const availableServices = availableGameplayServices(composition.mechanisms)
+  await preflightGameplay(directory, directory, content, availableServices, { skipHistory: true })
+  const { address, manifest, activeManifestHash: manifestHash } = revision
+  const store = new WorldStore(join(directory, 'world.sqlite'))
+  let snapshot: WorldRoundSnapshot
+  try {
+    snapshot = {
+      head: store.head(address),
+      manifest,
+      manifestHash,
+      events: store.readEvents(address),
+      prior: undefined,
+    }
+  } finally {
+    store.close()
+  }
+  for (const [id, { record }] of Object.entries(content?.compatibility ?? {})) {
+    if (saved.gameplayData?.[id]) continue
+    if (
+      snapshot.events.some(({ eventType, data }) => {
+        if (eventType === 'activity.updated')
+          return record.activities.some(activity => activity.key === object(data).activityKey)
+        if (eventType !== 'status.updated') return false
+        const changes = object(data).changes
+        return (
+          Array.isArray(changes) &&
+          changes.some(change => record.statuses.some(status => status.key === object(change).key))
+        )
+      })
+    )
+      throw new Error(id + ' 插件已有持久状态，但 plugin-set.json 缺少必要的数据兼容记录。')
+  }
+  if (!content?.gameplay.length) return snapshot
+  const scope = await createWorldInstanceScope(new Context())
+  const engine = new WorldExecutionEngine({
+    scope,
+    characters: manifest.characters.map(row => row.characterId),
+    settle: async () => undefined,
+  })
+  const runtime = new GameplayRuntime({
+    scope,
+    manifest,
+    engine,
+    availableServices,
+    read: async () => snapshot,
+    execute: async (_owner, _actor, adjudicate) => {
+      adjudicate(snapshot)
+      return undefined
+    },
+  })
+  try {
+    for (const definition of content.gameplay) runtime.register(definition, content.configs.get(definition) ?? {})
+    await runtime.preflightRecovery()
+  } finally {
+    runtime.close()
+    engine.close()
+    await scope.close()
+  }
+  return snapshot
+}
+
 /** Validate a disposable copy, never migrate or write the sender's immutable node. */
 export async function validateStorySnapshot(
   directory: string,
@@ -135,6 +350,7 @@ export async function validateStorySnapshot(
   packPath: string,
   composition: WorldComposition,
   parent?: StoryNode,
+  options?: StoryRevisionOptions,
 ): Promise<void> {
   for (const name of node.files.filter(name => name.endsWith('.sqlite'))) {
     const db = new DatabaseSync(sqliteFilePath(join(directory, name)), { readOnly: true })
@@ -146,23 +362,39 @@ export async function validateStorySnapshot(
     }
   }
   if (!node.files.includes('session.sqlite')) throw new Error('分享节点缺少必要的会话文件。')
-  const pack = (await compileWorldPackSource(
-    packPath,
-    composition.interactionPackages.map(interactionPackageDescription),
-  )) as CompiledWorldPackV5
-  const preflight = preflightCompiledSave(pack, directory, packPath)
-  if ((preflight.activationPackHash ?? preflight.packHash) !== node.packHash)
-    throw new Error('分享节点与当前游戏包内容不同。')
+  const revision = readSnapshotRevision(directory)
+  const { address, activeManifestHash, activePackHash, hasUpgrades } = revision
+  if (node.manifestHash !== undefined && node.manifestHash !== activeManifestHash)
+    throw new Error('分享节点的生效清单不一致。')
+  if (node.worldId !== undefined && node.worldId !== address.worldId) throw new Error('分享节点的世界标识不一致。')
+  const mismatch = '分享节点与当前游戏包内容不同。'
+  if (activePackHash !== node.packHash) throw new Error(mismatch)
+  let pack = await compileStoryPack(packPath, composition)
+  if (pack.packHash !== node.packHash) {
+    let compatible = false
+    if (!hasUpgrades && pack.scripts?.gameplay) {
+      try {
+        compatible = preflightCompiledSave(pack, directory, packPath).activationPackHash === node.packHash
+      } catch (cause) {
+        if (!options?.resolveRevisionPack) throw new Error(mismatch, { cause })
+      }
+    }
+    if (!compatible) {
+      const resolved = options?.resolveRevisionPack?.(node.packHash)
+      if (!resolved) throw new Error(mismatch)
+      packPath = resolved
+      pack = await compileStoryPack(packPath, composition)
+      if (pack.packHash !== node.packHash) throw new Error(mismatch)
+    }
+  }
+  if (!hasUpgrades && pack.packHash === node.packHash) preflightCompiledSave(pack, directory, packPath)
   const generated = loadPackContent(packPath, pack, composition.mechanisms.content, composition.mechanisms.packPlugins)
   let playerSessions: readonly SessionId[]
   try {
     const saved = readPluginSet(directory)
-    const recovered = await preflightGameplay(
-      directory,
-      directory,
-      generated,
-      availableGameplayServices(composition.mechanisms),
-    )
+    const recovered = hasUpgrades
+      ? await preflightUpgradedGameplay(directory, revision, generated, composition)
+      : await preflightGameplay(directory, directory, generated, availableGameplayServices(composition.mechanisms))
     if (saved?.operationBindings) {
       const sources = loadActivitySource(packPath, pack, generated?.activities)
       const activities = sources?.entries.map(entry =>
@@ -189,12 +421,7 @@ export async function validateStorySnapshot(
   } finally {
     generated?.close()
   }
-  const address: WorldAddress = {
-    tenantId: brandId('tenant:web-playtest', 'TenantId'),
-    worldId: brandId('world:web-playtest:' + node.packHash.slice(7, 23), 'WorldId'),
-    branchId: brandId('branch:main', 'BranchId'),
-  }
-  assertStoryPosition(node, readStoryPosition(directory, undefined, parent))
+  assertStoryPosition(node, readStoryPosition(directory, worldAddressKey(address), parent))
   const store = new WorldStore(join(directory, 'world.sqlite'))
   try {
     const report = store.verifyBranchIntegrity(address)
@@ -274,6 +501,7 @@ export async function exportStoryNode(
   destination: string,
   packPath: string,
   composition: WorldComposition = assembleRoleplay(),
+  options?: StoryRevisionOptions,
 ): Promise<void> {
   if (extname(destination) !== '.perspectra-story') throw new Error('导出文件须使用 .perspectra-story 扩展名。')
   const original = readStoryNodes(source).find(node => node.id === storyId(nodeId))
@@ -292,7 +520,7 @@ export async function exportStoryNode(
   try {
     mkdirSync(check)
     for (const name of node.files) writeFileSync(join(check, name), Buffer.from(files[name]!, 'base64'))
-    await validateStorySnapshot(check, node, packPath, composition)
+    await validateStorySnapshot(check, node, packPath, composition, undefined, options)
     writeFileSync(
       temporary,
       JSON.stringify({ schemaVersion: 1, kind: 'perspectra-story-node', node: { ...node, schemaVersion: 1 }, files }),
@@ -311,9 +539,16 @@ export async function importStoryNode(
   packPath: string,
   packHash: string,
   composition: WorldComposition = assembleRoleplay(),
+  options?: StoryRevisionOptions,
 ): Promise<{ id: string; node: StoryNode }> {
   const shared = decode(path)
-  if (shared.node.packHash !== packHash) throw new Error('故事线需要内容完全相同的游戏包；请先载入对应游戏包。')
+  if (shared.node.packHash !== packHash)
+    packPath = await requireRevisionPack(
+      shared.node.packHash,
+      composition,
+      options,
+      '故事线需要内容完全相同的游戏包；请先载入对应游戏包。',
+    )
   const id = randomUUID(),
     temporary = join(instancesRoot, '.' + id),
     target = join(instancesRoot, id)
@@ -327,10 +562,10 @@ export async function importStoryNode(
     const check = join(temporary, '.check')
     mkdirSync(check)
     for (const name of node.files) writeFileSync(join(check, name), shared.files[name]!)
-    await validateStorySnapshot(check, node, packPath, composition)
+    await validateStorySnapshot(check, node, packPath, composition, undefined, options)
     rmSync(check, { recursive: true, force: true })
     writeFileSync(join(nodeRoot, 'node.json'), JSON.stringify(node))
-    restoreStoryNode(temporary, node.id, join(temporary, '.runtime'), packHash)
+    restoreStoryNode(temporary, node.id, join(temporary, '.runtime'), node.packHash)
     for (const name of [...node.files, 'rebuild-memory.json'])
       renameSync(join(temporary, '.runtime', name), join(temporary, name))
     rmSync(join(temporary, '.runtime'), { recursive: true })

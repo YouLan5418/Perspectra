@@ -11,6 +11,7 @@ import {
   durableJson,
   flushTailData,
   ownStoryline,
+  readRevisionHead,
   readTailSelection,
   retireTailBase,
   retireTailResults,
@@ -46,6 +47,7 @@ export class TailRoundRuntime {
   #startingEnvironment = ''
   #runtime: WorldHostCore
   #selection: TailSelection
+  #expiredTailId: string | undefined
   #eventBranchPending = false
   // A rejected input revokes replay, but a successful retry can still retire the same predecessor.
   #retryBase: TailBase | undefined
@@ -98,6 +100,10 @@ export class TailRoundRuntime {
       const owner = new TailRoundRuntime({ ...options, dataDirectory: root }, factory, runtime, selection, release)
       try {
         owner.#startingEnvironment = runtime.mountedEnvironment(await owner.#checkedPack(), loadedRuntimeIdentity)
+        if (selection.tail && owner.#revisionChanged(selection.tail)) {
+          owner.#expiredTailId = selection.tail.id
+          owner.#write({ ...selection, tail: null })
+        }
       } catch (error) {
         await runtime.close()
         throw error
@@ -617,6 +623,8 @@ export class TailRoundRuntime {
           ...this.#selection,
           tail: {
             id: roundId,
+            packHash: this.#runtime.packHash,
+            manifestHash: readRevisionHead(this.dataDirectory, this.address).activeManifestHash,
             base,
             baseDigest: snapshot.baseDigest,
             input: structuredClone(input),
@@ -765,7 +773,21 @@ export class TailRoundRuntime {
   regenerate(tailId: string, requestId: string): Promise<HostState> {
     return this.#request(requestId, tailId, '同一请求不能改变目标回合。', () => this.#regenerate(tailId))
   }
+  #revisionChanged(tail: TailRecord): boolean {
+    const head = readRevisionHead(this.dataDirectory, this.address)
+    return (
+      (tail.packHash !== undefined && tail.packHash !== this.#runtime.packHash) ||
+      (tail.manifestHash !== undefined && tail.manifestHash !== head.activeManifestHash) ||
+      head.lastUpgradeSeq > tail.headSeq
+    )
+  }
+  #assertTailRevision(tailId: string) {
+    const tail = this.#selection.tail
+    if (tailId === this.#expiredTailId || (tail && this.#revisionChanged(tail)))
+      throw new TypeError('世界包修订已升级，旧回合候选已失效，拒绝操作。')
+  }
   async #regenerate(tailId: string): Promise<HostState> {
+    this.#assertTailRevision(tailId)
     if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持回退或重新生成。')
     const tail = this.#selection.tail
     if (!tail || tail.id !== tailId) throw new TypeError('只能重新生成当前世界线的末端回合。')
@@ -866,6 +888,7 @@ export class TailRoundRuntime {
     )
   }
   async #selectCandidate(tailId: string, candidateId: string): Promise<HostState> {
+    this.#assertTailRevision(tailId)
     if (!this.#runtime.supportsHistoryRestore()) throw new TypeError('当前外部能力不支持候选切换。')
     const tail = this.#selection.tail,
       candidates = this.#candidates()

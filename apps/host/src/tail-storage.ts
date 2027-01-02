@@ -27,7 +27,8 @@ import { pipeline } from 'node:stream/promises'
 import { constants, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { worldAddressKey, type WorldAddress } from '@perspectra/sdk/contracts'
 import { hasActiveDeferredClaim } from '@perspectra/core'
-import { sqliteFilePath } from '@perspectra/core/store'
+import { PACK_UPGRADED_EVENT, sqliteFilePath } from '@perspectra/core/store'
+import { isRevisionHash } from './runtime/revision-store.ts'
 import { assertExternalHistoryPaired } from './external-history.ts'
 
 export interface TailSelection {
@@ -43,6 +44,8 @@ export interface TailCandidate {
 }
 export interface TailRecord {
   id: string
+  packHash?: string
+  manifestHash?: string
   base: string
   /** Binds this managed base ID to the exact file list. Unmarked saves are never reclaimed. */
   baseDigest?: string
@@ -67,7 +70,10 @@ export function readTailSelection(root: string): TailSelection | undefined {
     !id.test(value.version) ||
     !(value.directory === '.' || /^\.tail\/results\/[a-f0-9-]{36}$/.test(value.directory)) ||
     (value.tail !== null &&
-      (!id.test(value.tail.id) ||
+      (!value.tail ||
+        !id.test(value.tail.id) ||
+        (value.tail.packHash !== undefined && !isRevisionHash(value.tail.packHash)) ||
+        (value.tail.manifestHash !== undefined && !isRevisionHash(value.tail.manifestHash)) ||
         !id.test(value.tail.base) ||
         typeof value.tail.environment !== 'string' ||
         !Number.isSafeInteger(value.tail.headSeq) ||
@@ -115,6 +121,35 @@ export function readTailSelection(root: string): TailSelection | undefined {
 }
 export function currentWorldDirectory(root: string): string {
   return resolve(root, readTailSelection(root)?.directory ?? '.')
+}
+export function invalidateTailSelection(root: string): boolean {
+  const selection = readTailSelection(root)
+  if (!selection?.tail) return false
+  durableJson(join(root, 'current-world.json'), { ...selection, tail: null })
+  return true
+}
+
+/** Read the head and its latest upgrade in one SQLite snapshot, including on a selected candidate. */
+export function readRevisionHead(directory: string, address: WorldAddress) {
+  const db = new DatabaseSync(sqliteFilePath(join(directory, 'world.sqlite')), { readOnly: true })
+  try {
+    const row = db
+      .prepare(
+        `
+      SELECT h.head_seq, a.manifest_hash, e.seq, e.event_version, e.data_json
+      FROM heads h JOIN branch_activations a USING(address_key)
+      LEFT JOIN events e ON e.address_key=h.address_key AND e.event_type=? AND e.seq<=h.head_seq
+      WHERE h.address_key=? ORDER BY e.seq DESC LIMIT 1`,
+      )
+      .get(PACK_UPGRADED_EVENT, worldAddressKey(address))
+    if (!row || (row.seq !== null && row.event_version !== 1)) throw new Error('世界分支缺少有效的修订记录。')
+    const activeManifestHash: unknown =
+      row.seq === null ? row.manifest_hash : JSON.parse(String(row.data_json)).toManifestHash
+    if (!isRevisionHash(activeManifestHash)) throw new Error('世界包修订清单哈希无效。')
+    return { activeManifestHash, headSeq: Number(row.head_seq), lastUpgradeSeq: Number(row.seq) }
+  } finally {
+    db.close()
+  }
 }
 export function durableJson(path: string, value: unknown): void {
   const temporary = path + '.' + randomUUID() + '.tmp'

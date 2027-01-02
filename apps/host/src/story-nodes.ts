@@ -1,5 +1,6 @@
 import { assertStoryPosition, readStoryPosition, savedStoryPrefix, storyParent } from './story-position.ts'
-import { assertSettled } from './tail-storage.ts'
+import { assertSettled, readRevisionHead } from './tail-storage.ts'
+import { isRevisionHash } from './runtime/revision-store.ts'
 import { sqliteFilePath, type NoticeCursor } from '@perspectra/core/store'
 import { randomUUID } from 'node:crypto'
 import {
@@ -30,11 +31,19 @@ export interface StoryNode {
   headSeq: number
   tick: number
   packHash: string
+  manifestHash?: string
+  worldId?: string
   noticeCursor?: NoticeCursor
   parentNodeId: string | null
   files: string[]
   /** The memory that wrote `core-memory.json`. Nodes older than this field came from Core. */
   memoryProvider?: string
+}
+export function validStoryRevision(node: { manifestHash?: unknown; worldId?: unknown }): boolean {
+  return (
+    (node.manifestHash === undefined || isRevisionHash(node.manifestHash)) &&
+    (node.worldId === undefined || (typeof node.worldId === 'string' && !!node.worldId.trim()))
+  )
 }
 export function storyId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value))
@@ -65,6 +74,7 @@ export function readStoryNodes(directory: string): StoryNode[] {
         typeof node.title !== 'string' ||
         typeof node.createdAt !== 'string' ||
         typeof node.packHash !== 'string' ||
+        !validStoryRevision(node) ||
         !Number.isSafeInteger(node.headSeq) ||
         node.headSeq < 0 ||
         !Number.isSafeInteger(node.tick) ||
@@ -128,6 +138,8 @@ export async function saveStoryNode(
       createdAt: new Date(Math.max(Date.now(), latest ? Date.parse(latest.createdAt) + 1 : 0)).toISOString(),
       ...position,
       packHash,
+      manifestHash: readRevisionHead(temporary, address).activeManifestHash,
+      worldId: address.worldId,
       parentNodeId: previous?.id ?? parentNodeId,
       files: [],
       ...(memoryProvider === undefined ? {} : { memoryProvider }),
@@ -158,9 +170,21 @@ export async function saveStoryNode(
 }
 
 /** Restore only this immutable node's files; never copy the source line's current directory. */
-export function restoreStoryNode(source: string, nodeId: string, target: string, packHash: string): StoryNode {
+export function restoreStoryNode(
+  source: string,
+  nodeId: string,
+  target: string,
+  packHash: string,
+  options?: { readonly allowedPackHashes?: ReadonlySet<string>; readonly allowRevisionRestore?: boolean },
+): StoryNode {
   const node = readStoryNodes(source).find(n => n.id === storyId(nodeId))
-  if (!node || node.packHash !== packHash) throw new Error('节点不存在或游戏包内容不同。')
+  if (
+    !node ||
+    (node.packHash !== packHash &&
+      options?.allowRevisionRestore !== true &&
+      !options?.allowedPackHashes?.has(node.packHash))
+  )
+    throw new Error('节点不存在或游戏包内容不同。')
   mkdirSync(target, { recursive: true })
   if (readdirSync(target).length) throw new Error('新故事线目录必须为空。')
   const origin = join(source, 'story-nodes', node.id)
@@ -173,7 +197,8 @@ export function restoreStoryNode(source: string, nodeId: string, target: string,
     join(target, 'rebuild-memory.json'),
     JSON.stringify({
       headSeq: node.headSeq,
-      packHash,
+      packHash: node.packHash,
+      ...(node.manifestHash === undefined ? {} : { manifestHash: node.manifestHash }),
       ...(node.memoryProvider === undefined ? {} : { memoryProvider: node.memoryProvider }),
     }),
   )
