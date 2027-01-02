@@ -1,13 +1,12 @@
 import { brandId, type StatusTruth, type WorldAddress, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   currentLocation,
-  currentEntityState,
   currentSceneStates,
   interactionFacts,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
-import { activityProgress, itemIsReachable, characterVisibleItems, SceneDecisionService } from '@perspectra/core'
+import { activityProgress, characterVisibleItems, SceneDecisionService } from '@perspectra/core'
 import { WorldStore, CharacterRuntimeAvailabilityService } from '@perspectra/core/store'
 
 /** Anything that can fold status truth from a prefix. */
@@ -21,11 +20,15 @@ export function statusPlaceView(
   actorId: string,
   entityIds: readonly string[],
 ): WorldJsonObject {
+  const facts = interactionFacts(events)
+  const locationId = facts.location(actorId) ?? null
   return {
-    locationId: currentLocation(events, actorId) ?? null,
+    locationId,
     items: entityIds.flatMap(id => {
-      const item = currentEntityState(events, id)
-      return item !== undefined && itemIsReachable(events, actorId, id, [])
+      const item = facts.entity(id)
+      return item &&
+        (item.holderId === actorId ||
+          (item.holderId === null && item.locationId !== null && item.locationId === locationId))
         ? [{ entityId: id, kind: item.kind, holderId: item.holderId, locationId: item.locationId }]
         : []
     }),

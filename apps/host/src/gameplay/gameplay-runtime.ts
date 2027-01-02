@@ -58,7 +58,15 @@ import {
   type RulebookResolution,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { StatusState, statusObject, statusExact, statusData } from './status-state.ts'
+import { withDrafts } from '@perspectra/core/store'
+import {
+  StatusState,
+  statusObject,
+  statusExact,
+  statusData,
+  statusSnapshot,
+  type StatusSource,
+} from './status-state.ts'
 import { statusPlaceView } from './world-view.ts'
 import {
   bindStateReferences,
@@ -192,25 +200,6 @@ function readonlyData<T>(value: T): T {
 function stableId(value: string): void {
   if (typeof value !== 'string' || !/^[a-z][a-z0-9.:-]{0,159}$/u.test(value))
     throw new TypeError('GAMEPLAY_ID_INVALID: expected a stable identifier')
-}
-function statusUpdates(events: readonly RulebookEvent[]) {
-  return events.filter(event => event.eventType === 'status.updated')
-}
-function statusEvents(events: readonly RulebookEvent[], module: Module): RulebookEvent[] {
-  return ownedUpdates(statusUpdates(events), module)
-}
-function ownedUpdates(updates: readonly RulebookEvent[], module: Module): RulebookEvent[] {
-  return updates.map(event => {
-    const data = statusData(event)
-    return {
-      ...event,
-      data: {
-        ...data,
-        changes: data.changes.filter(change => module.keys.has(change.key)),
-        reveals: data.reveals.filter(reveal => module.keys.has(reveal.key)),
-      } as unknown as WorldJsonObject,
-    }
-  })
 }
 
 interface AffordanceViews {
@@ -670,7 +659,7 @@ export class GameplayRuntime {
                 cycleId,
                 cycle: true,
               })
-              this.#invariants([...snapshot.events, ...events, ...after])
+              this.#invariants(withDrafts(snapshot.events, [...events, ...after]))
               return events.length
                 ? { events: [...events, ...after], authority: { source: 'gameplay-cycle', pluginId: data.id, cycleId } }
                 : undefined
@@ -703,10 +692,8 @@ export class GameplayRuntime {
     if (!player) throw new TypeError('GAMEPLAY_PLAYER_BINDING_MISSING')
     return player
   }
-  #truth(module: Module, events: readonly RulebookEvent[]): StatusTruth {
-    const truth: StatusTruth = module.keys.size
-      ? module.state.truth(statusEvents(events, module))
-      : { public: {}, characters: {} }
+  #truth(module: Module, source: StatusSource): StatusTruth {
+    const truth: StatusTruth = module.keys.size ? module.state.truth(source) : { public: {}, characters: {} }
     for (const character of this.options.manifest.characters) truth.characters[character.characterId] ??= {}
     return truth
   }
@@ -721,8 +708,9 @@ export class GameplayRuntime {
     this.#ready()
     const merged: StatusTruth = { public: {}, characters: {} }
     for (const character of this.options.manifest.characters) merged.characters[character.characterId] = {}
+    const snapshot = statusSnapshot(events)
     for (const module of this.#modules.values()) {
-      const part = this.#truth(module, events)
+      const part = this.#truth(module, snapshot)
       Object.assign(merged.public, part.public)
       for (const [id, own] of Object.entries(part.characters)) {
         Object.assign((merged.characters[id] ??= {}), own)
@@ -770,11 +758,11 @@ export class GameplayRuntime {
       )
       .map(row => row.characterId)
   }
-  #invariants(events: readonly RulebookEvent[], statusHistory = events): void {
+  #invariants(events: readonly RulebookEvent[], source: StatusSource = events): void {
     for (const module of this.#modules.values())
       this.#call(module, 'validateState', () =>
         module.definition.validateState?.(
-          readonlyData(this.#truth(module, statusHistory)),
+          readonlyData(this.#truth(module, source)),
           readonlyData(this.#ownedActivities(module, events)),
         ),
       )
@@ -782,15 +770,14 @@ export class GameplayRuntime {
   validateCandidate(events: readonly RulebookEvent[]): void {
     this.#active()
     if (!this.#modules.size) return
-    // Select the status subsequence once. Each owner still receives only its own changes and reveals.
-    const updates = statusUpdates(events)
+    const snapshot = statusSnapshot(events)
     for (const module of this.#modules.values()) {
-      module.state.validateSnapshot(ownedUpdates(updates, module))
+      module.state.validateSnapshot(snapshot)
       for (const activity of module.definition.activities ?? []) {
         if (activity.behavior) this.#rulesFor(activity).state(events)
       }
     }
-    this.#invariants(events, updates)
+    this.#invariants(events, snapshot)
   }
 
   /** The read-only save inspector runs before delegated providers open. Never enable a turn here. */
@@ -823,9 +810,10 @@ export class GameplayRuntime {
     this.operations.seal(pending)
     await this.options.execute('gameplay-initial:' + randomUUID(), undefined, snapshot => {
       const events: WorldEventDraft[] = []
+      const existingState = statusSnapshot(snapshot.events)
       for (const module of this.#modules.values()) {
         if (!module.keys.size) continue
-        const truth = this.#truth(module, snapshot.events)
+        const truth = this.#truth(module, existingState)
         const existing =
           Object.keys(truth.public).length +
           Object.values(truth.characters).reduce((sum, own) => sum + Object.keys(own).length, 0)
@@ -848,12 +836,12 @@ export class GameplayRuntime {
             ),
           )
       }
+      const candidate = withDrafts(snapshot.events, events)
+      const recovered = statusSnapshot(candidate)
       for (const module of this.#modules.values())
-        this.#call(module, 'validateRecoveredState', () =>
-          module.state.validateSnapshot(statusEvents([...snapshot.events, ...events], module)),
-        )
-      this.#invariants([...snapshot.events, ...events])
-      this.validateCandidate([...snapshot.events, ...events])
+        this.#call(module, 'validateRecoveredState', () => module.state.validateSnapshot(recovered))
+      this.#invariants(candidate, recovered)
+      this.validateCandidate(candidate)
       return events.length ? { events, authority: { source: 'native-gameplay-initial' } } : undefined
     })
     if (!preflight) this.#initialized = true
@@ -1634,14 +1622,14 @@ export class GameplayRuntime {
             },
             changes: result.changes as StatusChange[],
             reveals: module.state.reveals(
-              statusEvents(computation.events, module),
+              computation.events,
               result.changes as StatusChange[],
               result.reveals,
               computation.actorId,
             ),
             description: result.description,
           }
-          module.state.validate(statusEvents(computation.events, module), data, computation.recipients)
+          module.state.validate(computation.events, data, computation.recipients)
           queueStatus(module, data)
           if (result.items !== undefined)
             events.push(
@@ -1689,7 +1677,7 @@ export class GameplayRuntime {
               module,
               statusData(
                 module.state.activityEvent(
-                  statusEvents(computation.events, module),
+                  computation.events,
                   activity.key,
                   computation.actorId,
                   result.status,
@@ -2007,7 +1995,7 @@ export class GameplayRuntime {
         const reveals = [
           ...group.reveals,
           ...(group.revealRequests
-            ? module.state.reveals(statusEvents(computation.events, module), changes, requests, computation.actorId)
+            ? module.state.reveals(computation.events, changes, requests, computation.actorId)
             : []),
         ]
         if (!cycle)
@@ -2033,11 +2021,11 @@ export class GameplayRuntime {
         }
         if (group.activityKey !== undefined && sourceCycleId === undefined)
           data.source = { kind: 'activity', activityKey: group.activityKey, actorId: computation.actorId }
-        module.state.validate(statusEvents(computation.events, module), data, computation.recipients)
+        module.state.validate(computation.events, data, computation.recipients)
         appendStatus(data)
       })
     // Empty derivations still validate activity exclusivity, but have no physical drafts to replay.
-    activityProgress(events.length ? [...computation.events, ...events] : computation.events)
+    activityProgress(events.length ? withDrafts(computation.events, events) : computation.events)
     if (!events.length) return events
     assertPhysicalEffects({
       manifest: this.options.manifest,
@@ -2774,7 +2762,7 @@ export class GameplayRuntime {
   ): WorldEventDraft[] {
     const points = this.#withPoints.length ? collectActivityPoints(computation.events, main, cause) : []
     if (onlyPoints && !points.length) return []
-    const candidate = [...computation.events, ...main]
+    const candidate = withDrafts(computation.events, main)
     // The enclosing round commits scene membership after adjudication. Preview the same transition for arrival hooks.
     const move =
       computation.operationId === 'move' &&
@@ -2885,7 +2873,7 @@ export class GameplayRuntime {
       cycleMoves,
     )
     if (this.#stateLinks.size) checkDerivedWrites(this.#writeOrigins, main, after)
-    this.validateCandidate(after.length ? [...candidate, ...after] : candidate)
+    this.validateCandidate(after.length ? withDrafts(computation.events, [...main, ...after]) : candidate)
     return after
   }
 

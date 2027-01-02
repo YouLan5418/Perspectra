@@ -1,4 +1,4 @@
-import { foldEvents, isCommittedPrefix } from '@perspectra/core/store'
+import { foldEvents } from '@perspectra/core/store'
 import Ajv, { type ValidateFunction } from 'ajv'
 import {
   canonicalizeWorldJson,
@@ -17,7 +17,7 @@ import {
   type WorldEventDraft,
   type WorldJsonObject,
 } from '@perspectra/sdk/contracts'
-import { currentLocation, type RulebookEvent } from '@perspectra/core/kernel'
+import { currentLocation, worldJsonObject, type RulebookEvent } from '@perspectra/core/kernel'
 const NAME = /^[a-z][a-z0-9-]{0,40}$/u
 export const MAX_STATUS_OPERATIONS = 128
 export const MAX_STATUS_REVEALS = 64
@@ -71,45 +71,52 @@ export function committedStatusTruth(events: readonly RulebookEvent[]): StatusTr
 // makes a reveal stale, without granting the observer access to the replacement.
 type Evidence = { value: StatusValue; at: number }
 type Slots = Map<string, Map<string | null, Evidence>>
-const statusIndex = foldEvents<{ truth: StatusTruth; latest: Slots; reveals: Map<string, Slots> }>(
-  (previous, events, start) => {
-    let state = previous
-    for (let i = start; i < events.length; i++) {
-      const event = events[i]!
-      if (event.eventType !== 'status.updated') continue
-      const data = statusData(event)
-      if (!state || state === previous)
-        state = {
-          truth: { public: { ...previous?.truth.public }, characters: { ...previous?.truth.characters } },
-          latest: new Map(previous?.latest),
-          reveals: new Map(previous?.reveals),
-        }
-      const record = (slots: Slots, old: Slots | undefined, entry: StatusChange) => {
-        let values = slots.get(entry.key)
-        if (!values || values === old?.get(entry.key)) slots.set(entry.key, (values = new Map(values)))
-        values.set(entry.holderId, { value: entry.value, at: i })
+const statusIndex = foldEvents<{ latest: Slots; reveals: Map<string, Slots> }>((previous, events, start) => {
+  let state = previous
+  for (let i = start; i < events.length; i++) {
+    const event = events[i]!
+    if (event.eventType !== 'status.updated') continue
+    const data = statusData(event)
+    if (!state || state === previous)
+      state = {
+        latest: new Map(previous?.latest),
+        reveals: new Map(previous?.reveals),
       }
-      for (const change of data.changes) {
-        const { key, value, holderId } = change
-        record(state.latest, previous?.latest, change)
-        if (holderId === null) state.truth.public[key] = value
-        else {
-          const rows = state.truth.characters
-          if (!rows[holderId] || rows[holderId] === previous?.truth.characters[holderId])
-            rows[holderId] = { ...rows[holderId] }
-          rows[holderId]![key] = value
-        }
-      }
-      for (const reveal of data.reveals) {
-        const old = previous?.reveals.get(reveal.observerId)
-        let slots = state.reveals.get(reveal.observerId)
-        if (!slots || slots === old) state.reveals.set(reveal.observerId, (slots = new Map(old)))
-        record(slots, old, reveal)
+    const record = (slots: Slots, old: Slots | undefined, entry: StatusChange) => {
+      let values = slots.get(entry.key)
+      if (!values || values === old?.get(entry.key)) slots.set(entry.key, (values = new Map(values)))
+      values.set(entry.holderId, { value: entry.value, at: i })
+    }
+    for (const change of data.changes) record(state.latest, previous?.latest, change)
+    for (const reveal of data.reveals) {
+      const old = previous?.reveals.get(reveal.observerId)
+      let slots = state.reveals.get(reveal.observerId)
+      if (!slots || slots === old) state.reveals.set(reveal.observerId, (slots = new Map(old)))
+      record(slots, old, reveal)
+    }
+  }
+  return state ?? { latest: new Map(), reveals: new Map() }
+})
+
+// 一次候选校验内共享同一次折叠，普通数组和草案后缀都不跨调用缓存。
+export function statusSnapshot(events: readonly RulebookEvent[]) {
+  let latest: Slots | undefined
+  return (keys: Iterable<string>): StatusTruth => {
+    latest ??= statusIndex(events).latest
+    const truth: StatusTruth = { public: {}, characters: Object.create(null) }
+    // 只按声明键切片，保留该键的所有持有人，让存档校验能发现未声明角色。
+    for (const key of keys) {
+      const values = latest.get(key)
+      if (!values) continue
+      for (const [holderId, { value }] of values) {
+        if (holderId === null) truth.public[key] = value
+        else (truth.characters[holderId] ??= {})[key] = value
       }
     }
-    return state ?? { truth: { public: {}, characters: {} }, latest: new Map(), reveals: new Map() }
-  },
-)
+    return structuredClone(truth)
+  }
+}
+export type StatusSource = readonly RulebookEvent[] | ReturnType<typeof statusSnapshot>
 
 const object = statusObject,
   exact = statusExact,
@@ -153,6 +160,10 @@ export function publicStatusChanges(
 /** The rounds the player let pass, by the seq of their round record. They carry no secret: only that time passed. */
 export function pauseRounds(events: readonly (RulebookEvent & { seq: number })[]): { seq: number; round: number }[] {
   return events.flatMap(event => {
+    if (event.eventType === 'player-turn.recorded') {
+      const data = worldJsonObject(event.data)
+      return data?.pause === true && typeof data.round === 'number' ? [{ seq: event.seq, round: data.round }] : []
+    }
     if (event.eventType !== 'status.updated') return []
     const source = statusData(event).source
     return source.kind === 'round' && source.pause === true ? [{ seq: event.seq, round: source.round }] : []
@@ -312,13 +323,14 @@ export class StatusState {
     return holderId as string | null
   }
 
-  truth(events: readonly RulebookEvent[]): StatusTruth {
-    return isCommittedPrefix(events) ? structuredClone(statusIndex(events).truth) : committedStatusTruth(events)
+  truth(source: StatusSource): StatusTruth {
+    const read = typeof source === 'function' ? source : statusSnapshot(source)
+    return read(this.#byKey.keys())
   }
 
   /** Checks recovered owned values without pretending that loading a snapshot changes an activity-scoped status. */
-  validateSnapshot(events: readonly RulebookEvent[]): void {
-    const truth = this.truth(events)
+  validateSnapshot(source: StatusSource): void {
+    const truth = this.truth(source)
     for (const [holderId, values] of Object.entries(truth.characters))
       if (Object.keys(values).length && !this.#characterIds.includes(holderId))
         throw new TypeError('状态存档含未声明的角色')
@@ -351,71 +363,24 @@ export class StatusState {
   }
 
   known(events: readonly RulebookEvent[], observerId: string): KnownStatus[] {
-    if (isCommittedPrefix(events)) {
-      const { latest, reveals } = statusIndex(events)
-      const known = reveals.get(observerId)
-      const result: KnownStatus[] = []
-      const location = this.statuses.some(s => s.locations) ? currentLocation(events, observerId) : undefined
-      for (const status of this.statuses) {
-        const values = (status.alwaysKnown ? latest : known)?.get(status.key)
-        if (!values || (status.locations && (!location || !status.locations.includes(location)))) continue
-        for (const holderId of status.owner === 'public' ? [null] : this.#characterIds) {
-          const seen = values.get(holderId)
-          if (seen)
-            result.push({
-              key: status.key,
-              label: status.label,
-              holderId,
-              value: structuredClone(seen.value),
-              current: seen.at >= (latest.get(status.key)?.get(holderId)?.at ?? -1),
-            })
-        }
-      }
-      return result
-    }
-    // Keep only this observer's evidence. An unseen change makes a previous reveal stale
-    // without substituting the new value. Reveals in the same event take effect last.
-    const fields = new Map(
-      this.statuses.map(
-        status =>
-          [status.key, { status, values: new Map<string | null, { value: StatusValue; current: boolean }>() }] as const,
-      ),
-    )
-    events.forEach(event => {
-      if (event.eventType !== 'status.updated') return
-      const data = statusData(event)
-      for (const change of data.changes) {
-        const field = fields.get(change.key)
-        if (!field) continue
-        if (field.status.alwaysKnown) field.values.set(change.holderId, { value: change.value, current: true })
-        else {
-          const seen = field.values.get(change.holderId)
-          if (seen) seen.current = false
-        }
-      }
-      for (const reveal of data.reveals) {
-        if (reveal.observerId !== observerId) continue
-        const field = fields.get(reveal.key)
-        if (field && !field.status.alwaysKnown)
-          field.values.set(reveal.holderId, { value: reveal.value, current: true })
-      }
-    })
+    // 草案前缀也交给 foldEvents，复用已提交部分的检查点。
+    const { latest, reveals } = statusIndex(events)
+    const known = reveals.get(observerId)
     const result: KnownStatus[] = []
-    const observerAt = currentLocation(events, observerId)
-    for (const { status, values } of fields.values()) {
-      if (!values.size) continue
-      // `locations` limits who can see the status, never whether it changes or is revealed.
-      if (status.locations && (observerAt === undefined || !status.locations.includes(observerAt))) continue
+    const location = this.statuses.some(s => s.locations) ? currentLocation(events, observerId) : undefined
+    for (const status of this.statuses) {
+      const values = (status.alwaysKnown ? latest : known)?.get(status.key)
+      if (!values || (status.locations && (location === undefined || !status.locations.includes(location)))) continue
       for (const holderId of status.owner === 'public' ? [null] : this.#characterIds) {
         const seen = values.get(holderId)
-        if (!seen) continue
-        result.push({
-          key: status.key,
-          label: status.label,
-          holderId,
-          value: structuredClone(seen.value),
-          current: seen.current,
-        })
+        if (seen)
+          result.push({
+            key: status.key,
+            label: status.label,
+            holderId,
+            value: structuredClone(seen.value),
+            current: seen.at >= (latest.get(status.key)?.get(holderId)?.at ?? -1),
+          })
       }
     }
     return result

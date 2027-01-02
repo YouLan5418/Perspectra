@@ -45,28 +45,41 @@ export class WorldAdapters {
   }
 
   known(events: readonly RulebookEvent[], actorId: string) {
-    return mergeKnownStatus(this.status?.known(events, actorId) ?? [], this.native?.known(events, actorId) ?? [])
+    if (!this.status) return this.native?.known(events, actorId) ?? []
+    const legacy = this.status.known(events, actorId)
+    return this.native ? mergeKnownStatus(legacy, this.native.known(events, actorId)) : legacy
   }
 
-  /** Apply the role last, whether gameplay is handled by the foreground activity or the ordinary world. */
   rulebooks(worldPath: string, includeGameplay = true): RulebookRegistry {
-    const address = this.world.address
-    const core = this.communication?.registry() ?? this.world.coreRules()
+    const { address, playerId } = this.world
     const native = includeGameplay ? this.native : undefined
-    if (!this.status && !this.activity && !this.autonomy && !native) return core
-    const rules = core.resolve('builtin:speak-move', 2, 'host', address)
-    const base = this.status?.resolver(rules, worldPath, address, this.world.playerId) ?? rules
+    if (!this.status && !this.activity && !this.autonomy && !native)
+      return this.communication?.registry() ?? this.world.coreRules()
+
+    const resolve = (registry: RulebookRegistry, source: string) =>
+      registry.resolve('builtin:speak-move', 2, source, address)
+    const core = this.communication?.resolver() ?? resolve(this.world.coreRules(), 'host')
+    const base = this.status?.resolver(core, worldPath, address, playerId) ?? core
+
+    // 活动按前缀选择自己的策略或普通玩法，角色权限始终在最外层。
+    // 原生玩法需要标记最终的解析器，直接复用提供它的注册表。
+    let outer: RulebookRegistry | undefined
     const permissions = (ordinary: RulebookResolver) => {
-      const selected =
-        this.activity
-          ?.rulebooks(base, includeGameplay, ordinary)
-          .resolve('builtin:speak-move', 2, 'activities', address) ?? ordinary
-      return (
-        this.autonomy?.rulebooks(selected).resolve('builtin:speak-move', 2, 'role-permissions', address) ?? selected
-      )
+      let selected = ordinary
+      if (this.activity) {
+        outer = this.activity.rulebooks(base, includeGameplay, ordinary)
+        selected = resolve(outer, 'activities')
+      }
+      if (this.autonomy) {
+        outer = this.autonomy.rulebooks(selected)
+        selected = resolve(outer, 'role-permissions')
+      }
+      return selected
     }
+    const resolver = native ? native.resolver(base, { permissions }) : permissions(base)
+    if (outer) return outer
     const registry = new RulebookRegistry()
-    registry.register('builtin:speak-move', 2, native ? native.resolver(base, { permissions }) : permissions(base))
+    registry.register('builtin:speak-move', 2, resolver)
     return registry
   }
 
