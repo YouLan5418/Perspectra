@@ -3178,6 +3178,12 @@ export class WorldHostCore implements HostRuntime {
           // Idle already selected a single eligible recipient with its own cooldown.
           // In a foreground batch each preceding decision may have changed who is available.
           if (round.kind !== 'idle') {
+            const coveredBySeq = wake.external ? round.sceneRespondedThrough.get(wake.recipient) : undefined
+            if (coveredBySeq !== undefined && coveredBySeq >= wake.observationSeq) {
+              await this.#application.yieldWriter(this.#address)
+              await service.dismissWake(path, wake.key, control.signal, coveredBySeq)
+              continue
+            }
             const id = brandId(wake.recipient, 'CharacterId')
             const active = this.#gameplay.activity?.current()
             if (active?.game.active && active.participants.includes(id)) continue
@@ -3327,12 +3333,19 @@ export class WorldHostCore implements HostRuntime {
       ...extraWakeups,
     ]
     const started = this.#options.experiment?.activeNow?.() ?? performance.now()
+    const sceneTurn: ActivationTurn = {
+      run: async (id, options) => {
+        const observedThrough = store.head(this.#address).headSeq
+        const result = await turn.run(id, listeners ? { ...options, expressionOnly: true } : options)
+        if (result.status === 'published' || result.controlledCommitted || result.status === 'abstained')
+          round.recordSceneResponse(id, observedThrough)
+        return result
+      },
+    }
     const scene = createSchedulerRound({
       store,
       address: this.#address,
-      turn: this.#track(
-        listeners ? { run: (id, options) => turn.run(id, { ...options, expressionOnly: true }) } : turn,
-      ),
+      turn: this.#track(sceneTurn),
       ...(scope && {
         validateTurn: (id: CharacterId) => {
           if (!eligible?.includes(id)) throw new TypeError('这名角色不在本次交互的回应范围内')

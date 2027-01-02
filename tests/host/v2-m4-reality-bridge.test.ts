@@ -190,7 +190,7 @@ async function fixture(permissions: object = policy) {
   }
   const submit = (actionId: string, data: WorldJsonObject) =>
     device.submitActionReceipt!({ actionId, outcome: 'applied', data })
-  return { modules, store, runtime, events, queue, submit, observe: device.submitObservation! }
+  return { modules, store, runtime, model, events, queue, submit, observe: device.submitObservation! }
 }
 
 it('仅私有接收者收到观察并在同一事务获得显式唤醒，定向通道不会退化为广播', async () => {
@@ -523,4 +523,60 @@ it('能力目录和 Carrier 一致拒绝冲突资源声明错误，缺少检查�
   const session = await host.attach(world, [requirement])
   expect(session.allExternalCheckpointCapable).toBe(false)
   await expect(session.captureCheckpoints('missing')).rejects.toThrow()
+})
+
+it('正常场景对话已覆盖更早的外部观察唤醒时自动消化，不再同周期重复唤醒', async () => {
+  const waitAction = { actionType: 'interact', parameters: { definitionRef: { id: 'host:wait', version: 1 } } } as const
+  const f1 = await fixture()
+  const calls1: { actor: string; sawSecret: boolean }[] = []
+  f1.model.decide = (actor, input) => {
+    calls1.push({ actor, sawSecret: JSON.stringify(input.context).includes('密报口令') })
+    if (actor !== ally) return { decision: 'abstain' }
+    return {
+      decision: 'publish',
+      segments: [{ type: 'speech', text: '收到密报了。' }],
+    }
+  }
+  await expect(
+    f1.observe({
+      id: 'covered-by-chat',
+      type,
+      text: '密报口令：青松',
+      privateRecipientId: ally,
+      stimulateCharacterIds: [ally],
+    }),
+  ).resolves.toMatchObject({ admission: 'accepted' })
+  // 玩家立即在同场景发话，ally 在正常场景反应中已读到该观察并回复，不应被 event-wake 再叫醒第二次
+  await f1.runtime.submit('阿岚，你耳麦刚响了吗？')
+  expect(calls1.filter(c => c.actor === ally)).toEqual([{ actor: ally, sawSecret: true }])
+  // 后续 wait 也不会重新触发已被覆盖消化的 wake
+  await f1.runtime.perform(waitAction)
+  expect(calls1.filter(c => c.actor === ally)).toHaveLength(1)
+  const wakeAuthority = f1
+    .events()
+    .filter(e => e.eventType === 'world.tick-advanced')
+    .map(e => f1.store.readRoundAuthority(f1.runtime.address, e.transactionId)?.authority)
+    .find(a => typeof a?.wakeKey === 'string' && a.from === 'pending' && a.to === 'completed')
+  expect(wakeAuthority).toMatchObject({ from: 'pending', to: 'completed' })
+})
+
+it('玩家仅 wait 且无场景反应覆盖时，外部私有观察仍照常通过 event-wake 唤醒一次', async () => {
+  const waitAction = { actionType: 'interact', parameters: { definitionRef: { id: 'host:wait', version: 1 } } } as const
+  const f2 = await fixture()
+  const calls2: string[] = []
+  f2.model.decide = actor => {
+    calls2.push(actor)
+    return { decision: 'abstain' }
+  }
+  await expect(
+    f2.observe({
+      id: 'woken-on-wait',
+      type,
+      text: '仅等待时触发',
+      privateRecipientId: ally,
+      stimulateCharacterIds: [ally],
+    }),
+  ).resolves.toMatchObject({ admission: 'accepted' })
+  await f2.runtime.perform(waitAction)
+  expect(calls2).toEqual([ally])
 })

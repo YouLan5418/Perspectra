@@ -65,6 +65,7 @@ export interface EventWake {
   recipient: string
   observationSeq: number
   idle?: true
+  external?: true
   status: WakeStatus
   claimId?: string
 }
@@ -309,6 +310,7 @@ export class WorldEventRuntime {
         key,
         recipient,
         observationSeq: witness.seq,
+        external: true,
         status: 'pending',
         ...(stamp.idleWake === true ? { idle: true } : {}),
       })
@@ -921,6 +923,41 @@ export class WorldEventRuntime {
         },
       )
       this.index(this.store.head(this.address).headSeq)
+    } finally {
+      leases.close()
+    }
+  }
+  /** 当角色已在正常场景回合观察到该事件序号并完成决策时，将对应 pending wake 原子标为已完成。 */
+  async dismissWake(path: string, key: string, signal: AbortSignal, coveredBySeq: number): Promise<boolean> {
+    if (!this.active) return false
+    const leases = new WriterLeaseService(path)
+    try {
+      const committed = await executeWorldRound(
+        {
+          store: this.store,
+          leases,
+          address: this.address,
+          owner: 'event-decision-covered:' + randomUUID(),
+          signal,
+        },
+        snapshot => {
+          this.index(snapshot.head.headSeq)
+          const wake = this.wakes.get(key)
+          if (
+            !wake ||
+            wake.status !== 'pending' ||
+            coveredBySeq < wake.observationSeq ||
+            this.store.revokedSources(this.address).has(wake.observationSeq)
+          )
+            return undefined
+          return {
+            events: [],
+            authority: { source, packId: this.packId, wakeKey: key, from: 'pending', to: 'completed', coveredBySeq },
+          }
+        },
+      )
+      if (committed) this.index(this.store.head(this.address).headSeq)
+      return committed !== undefined
     } finally {
       leases.close()
     }

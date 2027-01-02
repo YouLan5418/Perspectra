@@ -36,6 +36,7 @@ export class HostRound {
   readonly statusAutonomyWindow: boolean
   autonomyStartedAt: number | undefined
   readonly absorbedOpportunities = new Map<CharacterId, number>()
+  readonly sceneRespondedThrough = new Map<string, number>()
 
   constructor(
     engine: WorldExecutionEngine,
@@ -96,6 +97,13 @@ export class HostRound {
   abort(reason?: 'nextInput' | 'stop') {
     if (reason) this.interruption = reason
     this.#cancel.abort()
+  }
+
+  /** 记录角色在正常场景回合中已至少观察到该序号并完成决策，避免同周期外部观察 wake 重复唤醒。 */
+  recordSceneResponse(characterId: CharacterId, observedThroughSeq: number): void {
+    const key = String(characterId)
+    const previous = this.sceneRespondedThrough.get(key) ?? -1
+    if (observedThroughSeq > previous) this.sceneRespondedThrough.set(key, observedThroughSeq)
   }
 
   // Ordinary replies also spend nominations. Only opportunities already due can reduce the late status window.
