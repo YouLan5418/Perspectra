@@ -1248,7 +1248,12 @@ export class WorldHostCore implements HostRuntime {
   async #openProviders(prepared: PreparedWorld) {
     const { pack, generated, recovered, initializing } = prepared
     const options = this.#options
-    this.#reflectionConfig = loadReflectionConfig(options.packPath, pack, this.#policies.parseReflectionConfig)
+    this.#reflectionConfig = loadReflectionConfig(
+      options.packPath,
+      pack,
+      this.#policies.parseReflectionConfig,
+      options.layerPaths,
+    )
     const storage = new PluginStorageOwners(options.dataDirectory, options.composition.mechanisms, generated?.rules)
     if (!options.candidate && !recovered && !initializing) beginSaveInitialization(options.dataDirectory, pack.packId)
     const opened = await openWorldProviders(
@@ -3721,7 +3726,7 @@ export class WorldHostCore implements HostRuntime {
   async #openCharacterLoop({ pack, generated }: PreparedWorld): Promise<void> {
     const trees = linkActorTrees(
       pack,
-      file => lockedPackAsset(this.#options.packPath, pack, file),
+      file => lockedPackAsset(this.#options.packPath, pack, file, this.#options.layerPaths),
       generated?.gameplay ?? [],
     )
     const visit = this.#options.experiment?.treeVisit

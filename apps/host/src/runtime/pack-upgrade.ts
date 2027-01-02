@@ -146,11 +146,11 @@ async function inspectGameplay(
   const services = availableGameplayServices(mechanisms)
   const definitions = content?.gameplay ?? []
   for (const module of definitions) assertGameplayServices(module, services)
-  const modules = PackModules.load(packPath, pack, options.capabilities, content?.statusModules)
-  const source = loadStatusSource(packPath, pack, modules?.sources)
-  const activitySource = loadActivitySource(packPath, pack, content?.activities)
+  const modules = PackModules.load(packPath, pack, options.capabilities, content?.statusModules, options.layers)
+  const source = loadStatusSource(packPath, pack, modules?.sources, options.layers)
+  const activitySource = loadActivitySource(packPath, pack, content?.activities, options.layers)
   if (activitySource && !mechanisms.activities) throw new Error('世界声明的 activities 需要对应机制')
-  const communication = loadCommunicationSource(packPath, pack)
+  const communication = loadCommunicationSource(packPath, pack, options.layers)
   if (communication && !mechanisms.communication) throw new Error('世界声明的 communication 需要对应机制')
   const activities =
     activitySource?.entries.map(entry =>
@@ -280,7 +280,7 @@ async function inspect(options: PackUpgradeOptions, pack: CompiledWorldPackV5) {
   try {
     assertPackServices(pack, options.composition)
     const { mechanisms } = options.composition
-    content = loadPackContent(options.packPath, pack, mechanisms.content, mechanisms.packPlugins)
+    content = loadPackContent(options.packPath, pack, mechanisms.content, mechanisms.packPlugins, options.layers)
     candidate = await inspectGameplay(options, directory, pack, current, content)
   } catch (error) {
     gameplayIssues.push({

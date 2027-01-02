@@ -231,14 +231,15 @@ export function loadPackContent(
   pack: CompiledWorldPackV5,
   generators: readonly ContentGenerator[] = [],
   installed: readonly PackPluginDescriptor[] = [],
+  layerPaths?: readonly string[],
 ): PackContent | undefined {
   const catalog = new Map<string, PackPluginDescriptor>(
     officialPackPlugins.filter(plugin => !('generate' in plugin)).map(plugin => [plugin.id, plugin]),
   )
   for (const plugin of [...installed, ...generators]) catalog.set(plugin.id, plugin)
-  validatePackComposition(pack, [...catalog.values()], file => lockedPackAsset(packPath, pack, file))
-  const results = generatePackContent(pack, generators, file => lockedPackAsset(packPath, pack, file))
-  return assembleGeneratedContent(packPath, pack, results)
+  validatePackComposition(pack, [...catalog.values()], file => lockedPackAsset(packPath, pack, file, layerPaths))
+  const results = generatePackContent(pack, generators, file => lockedPackAsset(packPath, pack, file, layerPaths))
+  return assembleGeneratedContent(packPath, pack, results, layerPaths)
 }
 
 /** Authoring may already have validated this exact compiled asset snapshot and generated its products.
@@ -247,11 +248,12 @@ export function assembleGeneratedContent(
   packPath: string,
   pack: CompiledWorldPackV5,
   generated: ReturnType<typeof generatePackContent<ContentGenerator>>,
+  layerPaths?: readonly string[],
 ): PackContent | undefined {
   const results = [...generated]
-  if (!pack.scripts?.gameplay) return collectPackContent(packPath, pack, results)
+  if (!pack.scripts?.gameplay) return collectPackContent(packPath, pack, results, undefined, layerPaths)
   const { entry, config = {} } = pack.scripts.gameplay
-  const source = lockedPackAsset(packPath, pack, entry)
+  const source = lockedPackAsset(packPath, pack, entry, layerPaths)
   const script = openPackScript(source, config, pack)
   try {
     const definition = script.definition
@@ -269,7 +271,7 @@ export function assembleGeneratedContent(
       config,
       generated: { gameplay: [definition] },
     })
-    return collectPackContent(packPath, pack, results, script)
+    return collectPackContent(packPath, pack, results, script, layerPaths)
   } catch (error) {
     script.close()
     throw error
@@ -281,6 +283,7 @@ function collectPackContent(
   pack: CompiledWorldPackV5,
   results: ReturnType<typeof generatePackContent<ContentGenerator>>,
   script?: ReturnType<typeof openPackScript>,
+  layerPaths?: readonly string[],
 ): PackContent | undefined {
   if (!results.length) return undefined
   const scriptDefinitions = new Set<ContentGameplay>(script ? [script.definition] : [])
@@ -303,7 +306,7 @@ function collectPackContent(
       if (worldEvents || (pack.plugins?.[generator.id]?.config ?? generator.configFile) !== 'world-events.json')
         throw new TypeError('world-events requires one selected producer for world-events.json')
       const book = parseEventBook(
-        JSON.parse(lockedPackAsset(packPath, pack, 'world-events.json')),
+        JSON.parse(lockedPackAsset(packPath, pack, 'world-events.json', layerPaths)),
         packContentFacts(pack),
       )
       if (!Array.isArray(generated.worldEventRules) || generated.worldEventRules.length > book.rules.length)

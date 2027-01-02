@@ -135,7 +135,7 @@ export async function prepareWorld({
       }
     }
   }
-  let content = loadPackContent(packPath, pack, mechanisms.content, mechanisms.packPlugins)
+  let content = loadPackContent(packPath, pack, mechanisms.content, mechanisms.packPlugins, layerPaths)
   // A failed scope registration can already have scheduled cleanup. Share one release with the caller.
   const close = () => {
     const current = content
@@ -146,9 +146,9 @@ export async function prepareWorld({
     const saved = readPluginSet(logicalDirectory)
     const bound = bindSavedPackContent(content, saved)
     const generated = bound && { ...bound, close }
-    const modules = PackModules.load(packPath, pack, capabilities, generated?.statusModules)
-    const activitySource = loadActivitySource(packPath, pack, generated?.activities)
-    const statusSource = loadStatusSource(packPath, pack, modules?.sources)
+    const modules = PackModules.load(packPath, pack, capabilities, generated?.statusModules, layerPaths)
+    const activitySource = loadActivitySource(packPath, pack, generated?.activities, layerPaths)
+    const statusSource = loadStatusSource(packPath, pack, modules?.sources, layerPaths)
     const recovered = await preflightGameplay(
       dataDirectory,
       logicalDirectory,
@@ -184,14 +184,15 @@ export async function prepareWorld({
     const sources = {
       activitySource,
       statusSource,
-      communicationSource: loadCommunicationSource(packPath, pack),
+      communicationSource: loadCommunicationSource(packPath, pack, layerPaths),
       autonomySource: loadAutonomySource(
         packPath,
         pack,
         generated?.gameplay.flatMap(definition => definition.operations.map(operation => operation.id)) ?? [],
+        layerPaths,
       ),
-      knowledgeSource: loadKnowledgeSource(packPath, pack),
-      pacingSource: loadPacingSource(packPath, pack),
+      knowledgeSource: loadKnowledgeSource(packPath, pack, layerPaths),
+      pacingSource: loadPacingSource(packPath, pack, layerPaths),
     }
     const archive =
       revisionStore && activation === pack

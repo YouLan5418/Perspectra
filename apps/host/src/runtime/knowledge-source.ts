@@ -3,8 +3,12 @@ import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
 import { packJsonAsset } from './pack-json-asset.ts'
 
 /** Asset verification belongs to the host; the mechanism receives only its declared materials. */
-export function loadKnowledgeSource(root: string, pack: CompiledWorldPackV5): KnowledgeSource | undefined {
-  const configuration = packJsonAsset(root, pack, 'knowledge.json', 1024 * 1024)
+export function loadKnowledgeSource(
+  root: string,
+  pack: CompiledWorldPackV5,
+  layerPaths?: readonly string[],
+): KnowledgeSource | undefined {
+  const configuration = packJsonAsset(root, pack, 'knowledge.json', 1024 * 1024, layerPaths)
   if (configuration === undefined) return undefined
   return {
     configuration,

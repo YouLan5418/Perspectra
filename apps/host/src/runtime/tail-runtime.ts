@@ -539,7 +539,13 @@ export class TailRoundRuntime {
   async #checkEnvironment(expected: string, message: string): Promise<CompiledWorldPackV5> {
     const pack = await this.#checkedPack()
     const { mechanisms } = this.options.composition!
-    const content = loadPackContent(resolve(this.options.packPath), pack, mechanisms.content, mechanisms.packPlugins)
+    const content = loadPackContent(
+      resolve(this.options.packPath),
+      pack,
+      mechanisms.content,
+      mechanisms.packPlugins,
+      this.options.layerPaths,
+    )
     try {
       if (tailEnvironmentIdentity(this.options, pack, content, loadedRuntimeIdentity) !== expected)
         throw new TypeError(message)

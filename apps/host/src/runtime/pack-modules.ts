@@ -2,9 +2,7 @@ import Ajv from 'ajv'
 import { WorldStore, type ExternalActionEntry } from '@perspectra/core/store'
 import { hashWorldJson, type WorldAddress, type WorldEventDraft } from '@perspectra/sdk/contracts'
 import { PACK_CONFIG_BYTE_LIMIT } from '@perspectra/world-pack'
-import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { relative, resolve } from 'node:path'
+import { readLockedPackAsset } from './pack-json-asset.ts'
 import { canonicalizeWorldJson, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import {
   worldFactOverlay,
@@ -465,8 +463,9 @@ export class PackModules {
     pack: CompiledWorldPackV5,
     catalog?: CapabilityCatalog,
     generated: readonly GeneratedModule[] = [],
+    layerPaths?: readonly string[],
   ): PackModules | undefined {
-    const modules = PackModules.read(packPath, pack, generated, catalog)
+    const modules = PackModules.read(packPath, pack, generated, catalog, layerPaths)
     for (const requirement of modules?.requirements ?? []) {
       if (
         requirement.required &&
@@ -492,6 +491,7 @@ export class PackModules {
     pack: CompiledWorldPackV5,
     generated: readonly GeneratedModule[],
     catalog?: CapabilityCatalog,
+    layerPaths?: readonly string[],
   ): PackModules | undefined {
     const declared = !!pack.plugins?.['pack-scripts'] && pack.assets.some(asset => asset.path === 'plugins.json')
     if (!declared && !generated.length) return undefined
@@ -501,7 +501,7 @@ export class PackModules {
       generator?: string
     }[] = []
     if (declared) {
-      const declaration = object(JSON.parse(lockedPackAsset(packPath, pack, 'plugins.json')))
+      const declaration = object(JSON.parse(lockedPackAsset(packPath, pack, 'plugins.json', layerPaths)))
       if (
         Object.keys(declaration).join() !== 'modules' ||
         !Array.isArray(declaration.modules) ||
@@ -555,7 +555,9 @@ export class PackModules {
       const module: Module = {
         id: String(item.id),
         implementation:
-          native !== undefined ? { module: native } : { source: lockedPackAsset(packPath, pack, String(item.entry)) },
+          native !== undefined
+            ? { module: native }
+            : { source: lockedPackAsset(packPath, pack, String(item.entry), layerPaths) },
         characters: item.characters as string[],
         requirements: [],
         definition: {},
@@ -1076,18 +1078,18 @@ export class PackModules {
   }
 }
 
-export function lockedPackAsset(packPath: string, pack: CompiledWorldPackV5, entry: string): string {
-  const lock = pack.assets.find(asset => asset.path === entry)
-  if (!lock) throw new TypeError('Pack plugin asset is not declared: ' + entry)
-  const file = resolve(packPath, entry)
-  if (!lstatSync(file).isFile() || relative(realpathSync(packPath), realpathSync(file)).replaceAll('\\', '/') !== entry)
-    throw new TypeError('Pack plugin asset must be inside the pack')
-  const bytes = readFileSync(file)
-  if (
-    bytes.length > PACK_CONFIG_BYTE_LIMIT ||
-    bytes.length !== lock.size ||
-    'sha256:' + createHash('sha256').update(bytes).digest('hex') !== lock.contentHash
-  )
-    throw new TypeError('Pack plugin asset differs from the compiled asset')
-  return bytes.toString('utf8')
+export function lockedPackAsset(
+  packPath: string,
+  pack: CompiledWorldPackV5,
+  entry: string,
+  layerPaths?: readonly string[],
+): string {
+  const text = readLockedPackAsset(packPath, pack, entry, {
+    layerPaths,
+    maximumBytes: PACK_CONFIG_BYTE_LIMIT,
+    insideMessage: 'Pack plugin asset must be inside the pack',
+    mismatchMessage: 'Pack plugin asset differs from the compiled asset',
+  })
+  if (text === undefined) throw new TypeError('Pack plugin asset is not declared: ' + entry)
+  return text
 }

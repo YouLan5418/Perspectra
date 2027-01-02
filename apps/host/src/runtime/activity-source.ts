@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { relative, resolve, sep } from 'node:path'
 import { loadTables } from './table-source.ts'
 import { tableActivity } from './encounter-tables.ts'
 import { lockedPackAsset } from './pack-modules.ts'
+import { readLockedPackAsset } from './pack-json-asset.ts'
 import { SCRIPT_SOURCE_LIMIT } from '@perspectra/sdk/contracts'
 import type { ActivitySource, ActivitySourceEntry, GeneratedActivity } from '@perspectra/sdk'
 import type { CompiledWorldPackV5 } from '@perspectra/world-pack'
@@ -18,6 +16,7 @@ export function loadActivitySource(
   packPath: string,
   pack: CompiledWorldPackV5,
   generated: readonly (GeneratedActivity & { readonly generator: string })[] = [],
+  layerPaths?: readonly string[],
 ): (ActivitySource & { eventTables: string[] }) | undefined {
   const entries: ActivitySourceEntry[] = [],
     keys = new Set<string>()
@@ -27,22 +26,15 @@ export function loadActivitySource(
     const key = match?.[1] ?? 'default'
     if (keys.has(key)) throw new TypeError('重复的活动标识：' + key)
     keys.add(key)
-    const file = resolve(packPath, asset.path)
-    if (
-      !lstatSync(file).isFile() ||
-      relative(realpathSync(packPath), realpathSync(file)) !== asset.path.split('/').join(sep)
-    )
-      throw new TypeError('活动脚本必须位于包内')
-    const bytes = readFileSync(file)
-    if (
-      bytes.length > SCRIPT_SOURCE_LIMIT ||
-      bytes.length !== asset.size ||
-      'sha256:' + createHash('sha256').update(bytes).digest('hex') !== asset.contentHash
-    )
-      throw new TypeError('活动脚本与编译资产不一致')
-    entries.push({ key, entry: asset.path, source: bytes.toString('utf8') })
+    const source = readLockedPackAsset(packPath, pack, asset.path, {
+      layerPaths,
+      maximumBytes: SCRIPT_SOURCE_LIMIT,
+      insideMessage: '活动脚本必须位于包内',
+      mismatchMessage: '活动脚本与编译资产不一致',
+    })!
+    entries.push({ key, entry: asset.path, source })
   }
-  const book = loadTables(pack, file => lockedPackAsset(packPath, pack, file))
+  const book = loadTables(pack, file => lockedPackAsset(packPath, pack, file, layerPaths))
   const eventTables: string[] = []
   for (const table of book?.tables ?? []) {
     const key = 'table-' + table.key

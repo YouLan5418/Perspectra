@@ -387,3 +387,69 @@ it('allows a standalone cold upgrade to archive an independently verified previo
   expect(revisionStore.has(result.fromPackHash)).toBe(true)
   expect(revisionStore.has(result.toPackHash)).toBe(true)
 })
+
+it('loads layer-owned gameplay scripts and rejects ambiguous duplicate asset files across layers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'host-layer-script-'))
+  const basePath = join(root, 'base')
+  const modPath = join(root, 'mod')
+  const dataDirectory = join(root, 'save')
+  const runtimes: WorldHostRuntime[] = []
+  onTestFinished(async () => {
+    for (const runtime of runtimes) await runtime.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  })
+  writeFixture(basePath, 'porch-note')
+  const baseSource = JSON.parse(readFileSync(join(basePath, source), 'utf8'))
+  writeFileSync(join(basePath, source), JSON.stringify({ ...baseSource, plugins: {}, assetFiles: [] }))
+  writeFileSync(join(basePath, 'entities.json'), JSON.stringify(entities([cabinet])))
+
+  mkdirSync(join(modPath, 'scripts'), { recursive: true })
+  writeFileSync(
+    join(modPath, source),
+    JSON.stringify({
+      schemaVersion: 'worldpack-layer/v1',
+      packId: 'mod-gameplay',
+      packVersion: '1.0.0',
+      entityFiles: ['entities.json'],
+      assetFiles: [gameplay],
+      scripts: { gameplay: { entry: gameplay, config: {} } },
+    }),
+  )
+  writeFileSync(join(modPath, 'entities.json'), JSON.stringify(entities([box], [template])))
+  writeFileSync(join(modPath, gameplay), script())
+
+  const runtime = await WorldHostRuntime.create({
+    packPath: basePath,
+    layerPaths: [modPath],
+    dataDirectory,
+    worldId,
+    models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
+    composition: assembleRoleplay(),
+    tailBackup: false,
+  })
+  runtimes.push(runtime)
+  await checkDoor(runtime)
+  const store = new WorldStore(join(dataDirectory, 'world.sqlite'))
+  try {
+    expect(committedStatusTruth(store.readEvents(runtime.address))).toMatchObject({ public: { 'door-checked': true } })
+  } finally {
+    store.close()
+  }
+  await runtime.close()
+  runtimes.length = 0
+
+  // 基础包若偷偷放置同名未声明脚本，必须 fail-closed 拒绝，绝不静默遮蔽扩展层脚本
+  mkdirSync(join(basePath, 'scripts'), { recursive: true })
+  writeFileSync(join(basePath, gameplay), script(true))
+  await expect(
+    WorldHostRuntime.create({
+      packPath: basePath,
+      layerPaths: [modPath],
+      dataDirectory,
+      worldId,
+      models: fakeModels('http://127.0.0.1:9/v1/chat/completions'),
+      composition: assembleRoleplay(),
+      tailBackup: false,
+    }),
+  ).rejects.toThrow('同时出现在多个层目录')
+})
