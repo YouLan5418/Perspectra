@@ -1934,7 +1934,7 @@ export function parseCompiledWorldPackV5(input: unknown, file = 'worldpack.json'
       'assets',
       'acceptanceAssertions',
     ],
-    ['requiresPlugins', 'plugins', 'services', 'scripts', 'operationGrants'],
+    ['requiresPlugins', 'plugins', 'services', 'scripts', 'operationGrants', 'composedLayers'],
     file,
     '',
   )
@@ -2053,11 +2053,34 @@ export function parseCompiledWorldPackV5(input: unknown, file = 'worldpack.json'
     '/vocabularyLocks',
   )
   exactLockSetAt(root.registryLocks, RUNTIME_REGISTRY_LOCKS, 'phase8-registry-lock-set/v1', file, '/registryLocks')
+  let composedLayers: CompiledWorldPackV5['composedLayers']
+  if (root.composedLayers !== undefined) {
+    const rows = arrayAt(root.composedLayers, file, '/composedLayers')
+    nonEmpty(rows, file, '/composedLayers')
+    if (rows.length > 32)
+      failWorldPackContract('PACK_LIMIT_EXCEEDED', file, '/composedLayers', 'must contain at most 32 layers')
+    const ids = new Set([root.packId])
+    composedLayers = rows.map((row, index) => {
+      const at = '/composedLayers/' + index
+      const layer = objectAt(row, file, at)
+      exactKeys(layer, ['packId', 'packVersion', 'packHash'], [], file, at)
+      const packId = idAt(layer.packId, file, at + '/packId', 'WorldPackId')
+      if (ids.has(packId))
+        failWorldPackContract('PACK_SOURCE_INVALID', file, at + '/packId', 'duplicate packId ' + packId)
+      ids.add(packId)
+      return {
+        packId,
+        packVersion: semverAt(layer.packVersion, file, at + '/packVersion'),
+        packHash: hashAt(layer.packHash, file, at + '/packHash'),
+      }
+    })
+  }
   return {
     compiledSchemaVersion: WORLD_PACK_COMPILED_SCHEMA_VERSION_V5,
     packId: idAt(root.packId, file, '/packId', 'WorldPackId') as WorldPackId,
     packVersion: semverAt(root.packVersion, file, '/packVersion'),
     packHash: hashAt(root.packHash, file, '/packHash'),
+    ...(composedLayers === undefined ? {} : { composedLayers }),
     compiler: {
       id: WORLD_PACK_COMPILER_ID,
       version: WORLD_PACK_COMPILER_VERSION_V5,

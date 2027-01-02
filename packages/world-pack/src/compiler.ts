@@ -1,4 +1,5 @@
 import type { WorldPackComposition } from './contracts.ts'
+import { checkUnique, composeLayers, parseLayerManifest } from './layer-composition.ts'
 import { rawHash } from './asset-hash.ts'
 import { lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -89,6 +90,7 @@ const MAX_ASSET_BYTES = 8 * 1024 * 1024
 const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu
 
 interface SourceBudget {
+  files?: WorldPackAssetLock[]
   bytes: number
 }
 
@@ -204,6 +206,7 @@ async function loadBytes(
   if (bytes.byteLength > limit)
     failWorldPackContract('PACK_LIMIT_EXCEEDED', sourcePath, '', `exceeds the ${limit}-byte file limit`)
   addBudget(budget, bytes.byteLength, sourcePath)
+  budget.files?.push({ path: sourcePath, contentHash: rawHash(bytes), size: bytes.byteLength })
   return bytes
 }
 
@@ -240,7 +243,9 @@ function allDeclaredFiles(manifest: WorldPackSourceManifestV5): readonly string[
   ]
 }
 function validatePortablePaths(manifest: WorldPackSourceManifestV5, file: string): void {
-  const paths = allDeclaredFiles(manifest).map(value => normalizedSourcePath(value, file))
+  const paths = allDeclaredFiles(manifest)
+    .filter(Boolean)
+    .map(value => normalizedSourcePath(value, file))
   const folded = paths.map(value => value.toLowerCase())
   if (new Set(folded).size !== folded.length)
     failWorldPackContract('PACK_SOURCE_INVALID', file, '', 'declared paths collide when compared case-insensitively')
@@ -774,6 +779,7 @@ function contentPackBindingV2(pack: CompiledWorldPackV5): ContentPackManifestBin
     packId: pack.packId,
     packVersion: pack.packVersion,
     packHash: pack.packHash,
+    ...(pack.composedLayers?.length ? { composedLayers: pack.composedLayers } : {}),
     compiler: pack.compiler,
     pluginLocks: pack.pluginLocks,
     vocabularyLocks: pack.vocabularyLocks,
@@ -960,18 +966,7 @@ function inferEntityLocations(
   }
 }
 
-async function compileV5Source(
-  sourceDirectory: string,
-  options: WorldPackCompileOptionsV5,
-): Promise<CompiledWorldPackV5> {
-  if (options.limitsProfile !== WORLD_PACK_LIMITS_PROFILE_V2) {
-    failWorldPackContract(
-      'PACK_PROFILE_NOT_ALLOWED',
-      'compile-options',
-      '/limitsProfile',
-      `must be ${WORLD_PACK_LIMITS_PROFILE_V2}`,
-    )
-  }
+async function sourceRoot(sourceDirectory: string) {
   let root: string
   try {
     root = await realpath(resolve(sourceDirectory))
@@ -981,30 +976,52 @@ async function compileV5Source(
     if (error instanceof Error && error.name === 'WorldPackContractError') throw error
     failWorldPackContract('PACK_SOURCE_INVALID', sourceDirectory, '', `cannot open source directory: ${String(error)}`)
   }
-  const manifestFile = 'worldpack.source.json'
-  const budget: SourceBudget = { bytes: 0 }
-  const manifestInput = await loadJson(root, manifestFile, manifestFile, budget)
-  const manifest = parseWorldPackSourceManifestV5(manifestInput, manifestFile)
-  validatePortablePaths(manifest, manifestFile)
-  const reaction = parseWorldPackReactionSource(
-    await loadJson(root, manifest.reactionFile, manifestFile, budget),
-    manifest.reactionFile,
-  )
-  const manifestation = parseWorldPackManifestationSource(
-    await loadJson(root, manifest.manifestationFile, manifestFile, budget),
-    manifest.manifestationFile,
-  )
-  const interactionSelection = parseWorldPackInteractionsSource(
-    await loadJson(root, manifest.interactionFile, manifestFile, budget),
-    manifest.interactionFile,
-  )
-  const world = parseWorldPackWorldSource(
-    await loadJson(root, manifest.worldFile, manifestFile, budget),
-    manifest.worldFile,
-  )
+  return root
+}
+
+function parseEntities(
+  entityFiles: readonly { file: string; input: WorldJsonValue }[],
+  characters: readonly WorldPackCharacterSourceV3[],
+) {
+  inferEntityLocations(entityFiles, characters)
+  const entities: WorldPackEntitySourceV2[] = []
+  let entityTemplates: NonNullable<CompiledWorldManifestV10['entityTemplates']>[number][] | undefined
+  for (const { file, input } of entityFiles) {
+    const source = parseWorldPackEntitiesSourceV2(input, file)
+    entities.push(...source.entities)
+    if (source.templates) (entityTemplates ??= []).push(...source.templates)
+  }
+  entityTemplates?.sort((a, b) => compareText(a.templateId, b.templateId))
+  return { entities, entityTemplates }
+}
+
+const manifestFile = 'worldpack.source.json'
+async function readInteractions(root: string, manifest: WorldPackSourceManifestV5, budget: SourceBudget) {
+  return manifest.interactionFile
+    ? parseWorldPackInteractionsSource(
+        await loadJson(root, manifest.interactionFile, manifestFile, budget),
+        manifest.interactionFile,
+      )
+    : parseWorldPackInteractionsSource({ schemaVersion: 'worldpack-interactions/v1', packages: [], definitions: [] })
+}
+
+async function readSpatial(root: string, manifest: WorldPackSourceManifestV5, budget: SourceBudget) {
   const locations: LocationSpec[] = []
-  for (const file of [...manifest.locationFiles].sort(compareText))
-    locations.push(...parseWorldPackLocationsSource(await loadJson(root, file, manifestFile, budget), file).locations)
+  for (const file of [...manifest.locationFiles].sort(compareText)) {
+    const input = await loadJson(root, file, manifestFile, budget)
+    // V5 has no location description field. A layer cannot replace it or have it silently discarded.
+    if (budget.files && isJsonObject(input) && Array.isArray(input.locations)) {
+      for (const row of input.locations)
+        if (isJsonObject(row) && row.description !== undefined)
+          failWorldPackContract(
+            'PACK_SOURCE_INVALID',
+            file,
+            '/locations',
+            'unsupported description for location ' + String(row.locationId),
+          )
+    }
+    locations.push(...parseWorldPackLocationsSource(input, file).locations)
+  }
   const entityFiles = []
   for (const file of [...manifest.entityFiles].sort(compareText)) {
     entityFiles.push({ file, input: await loadJson(root, file, manifestFile, budget) })
@@ -1015,34 +1032,17 @@ async function compileV5Source(
       ...parseWorldPackCharactersSourceV3(await loadJson(root, file, manifestFile, budget), file).characters,
     )
   }
-  inferEntityLocations(entityFiles, characters)
-  const entities: WorldPackEntitySourceV2[] = []
-  let entityTemplates: NonNullable<CompiledWorldManifestV10['entityTemplates']>[number][] | undefined
-  for (const { file, input } of entityFiles) {
-    const source = parseWorldPackEntitiesSourceV2(input, file)
-    entities.push(...source.entities)
-    if (source.templates) (entityTemplates ??= []).push(...source.templates)
-  }
-  entityTemplates?.sort((a, b) => compareText(a.templateId, b.templateId))
+  return { locations, entityFiles, characters }
+}
+
+async function readScenes(root: string, manifest: WorldPackSourceManifestV5, budget: SourceBudget) {
   const scenes: WorldPackSceneSourceV2[] = []
   for (const file of [...manifest.sceneFiles].sort(compareText))
     scenes.push(...parseWorldPackScenesSourceV2(await loadJson(root, file, manifestFile, budget), file).scenes)
-  const playerSlots: WorldPackPlayerSlotSource[] = []
-  for (const file of [...manifest.playerSlotFiles].sort(compareText))
-    playerSlots.push(
-      ...parseWorldPackPlayerSlotsSource(await loadJson(root, file, manifestFile, budget), file).playerSlots,
-    )
-  if (manifest.presentationFiles.length !== 1)
-    failWorldPackContract(
-      'PACK_SOURCE_INVALID',
-      manifestFile,
-      '/presentationFiles',
-      'requires exactly one presentation file',
-    )
-  const presentation = parseWorldPackPresentationSource(
-    await loadJson(root, manifest.presentationFiles[0]!, manifestFile, budget),
-    manifest.presentationFiles[0]!,
-  )
+  return scenes
+}
+
+async function readContentFiles(root: string, manifest: WorldPackSourceManifestV5, budget: SourceBudget) {
   const cognition: WorldPackCharacterCognitionSourceV2[] = []
   for (const file of [...manifest.cognitionFiles].sort(compareText))
     cognition.push(
@@ -1073,6 +1073,122 @@ async function compileV5Source(
       ...parseWorldPackAssertionsSource(await loadJson(root, file, manifestFile, budget), file).assertions,
     )
 
+  return { cognition, memory, documents, markdown, assets, acceptanceAssertions }
+}
+
+async function readLayer(directory: string, total: SourceBudget) {
+  const root = await sourceRoot(directory)
+  const files: WorldPackAssetLock[] = []
+  const budget = { bytes: total.bytes, files }
+  const layer = parseLayerManifest(await loadJson(root, manifestFile, manifestFile, budget))
+  validatePortablePaths(layer, manifestFile)
+  // A full V5 layer contributes only increments, but all declared bytes belong to its revision.
+  for (const file of [
+    layer.worldFile,
+    ...layer.playerSlotFiles,
+    ...layer.presentationFiles,
+    layer.reactionFile,
+    layer.manifestationFile,
+  ])
+    if (file) await loadBytes(root, file, manifestFile, budget, MAX_JSON_BYTES)
+  const rows = {
+    interactionSelection: await readInteractions(root, layer, budget),
+    ...(await readSpatial(root, layer, budget)),
+    scenes: await readScenes(root, layer, budget),
+    ...(await readContentFiles(root, layer, budget)),
+  }
+  total.bytes = budget.bytes
+  return { manifest: layer, rows, files: files.sort((a, b) => compareText(a.path, b.path)) }
+}
+
+async function compileV5Source(
+  sourceDirectory: string,
+  options: WorldPackCompileOptionsV5,
+): Promise<CompiledWorldPackV5> {
+  if (options.limitsProfile !== WORLD_PACK_LIMITS_PROFILE_V2) {
+    failWorldPackContract(
+      'PACK_PROFILE_NOT_ALLOWED',
+      'compile-options',
+      '/limitsProfile',
+      `must be ${WORLD_PACK_LIMITS_PROFILE_V2}`,
+    )
+  }
+  const root = await sourceRoot(sourceDirectory)
+  const budget: SourceBudget = { bytes: 0 }
+  const manifestInput = await loadJson(root, manifestFile, manifestFile, budget)
+  let manifest = parseWorldPackSourceManifestV5(manifestInput, manifestFile)
+  validatePortablePaths(manifest, manifestFile)
+  const reaction = parseWorldPackReactionSource(
+    await loadJson(root, manifest.reactionFile, manifestFile, budget),
+    manifest.reactionFile,
+  )
+  const manifestation = parseWorldPackManifestationSource(
+    await loadJson(root, manifest.manifestationFile, manifestFile, budget),
+    manifest.manifestationFile,
+  )
+  const selection = await readInteractions(root, manifest, budget)
+  const world = parseWorldPackWorldSource(
+    await loadJson(root, manifest.worldFile, manifestFile, budget),
+    manifest.worldFile,
+  )
+  const spatial = await readSpatial(root, manifest, budget)
+  // Preserve the original single-pack validation order. Layers may supply forward references.
+  const singleEntities = options.layers?.length ? undefined : parseEntities(spatial.entityFiles, spatial.characters)
+  const scenes = await readScenes(root, manifest, budget)
+  const playerSlots: WorldPackPlayerSlotSource[] = []
+  for (const file of [...manifest.playerSlotFiles].sort(compareText))
+    playerSlots.push(
+      ...parseWorldPackPlayerSlotsSource(await loadJson(root, file, manifestFile, budget), file).playerSlots,
+    )
+  if (manifest.presentationFiles.length !== 1)
+    failWorldPackContract(
+      'PACK_SOURCE_INVALID',
+      manifestFile,
+      '/presentationFiles',
+      'requires exactly one presentation file',
+    )
+  const presentation = parseWorldPackPresentationSource(
+    await loadJson(root, manifest.presentationFiles[0]!, manifestFile, budget),
+    manifest.presentationFiles[0]!,
+  )
+  const rows = {
+    interactionSelection: selection,
+    ...spatial,
+    scenes,
+    ...(await readContentFiles(root, manifest, budget)),
+  }
+  const composition = options.layers?.length
+    ? await composeLayers(manifest, rows, options.layers, directory => readLayer(directory, budget))
+    : undefined
+  if (composition) manifest = composition.manifest
+  const {
+    interactionSelection,
+    locations,
+    entityFiles,
+    characters,
+    cognition,
+    memory,
+    documents,
+    markdown,
+    assets,
+    acceptanceAssertions,
+  } = rows
+  const { entities, entityTemplates } = singleEntities ?? parseEntities(entityFiles, characters)
+  if (composition) {
+    checkUnique(
+      'entities',
+      entities.map(row => row.entityId),
+    )
+    checkUnique('entityTemplates', entityTemplates?.map(row => row.templateId) ?? [])
+    checkUnique(
+      'bindings',
+      [
+        ...(interactionSelection.relationBindings ?? []),
+        ...entities.flatMap(row => row.interactionBindings ?? []),
+        ...characters.flatMap(row => row.interactionBindings ?? []),
+      ].map(row => row.bindingId),
+    )
+  }
   locations.sort((left, right) => compareText(left.locationId, right.locationId))
   entities.sort((left, right) => compareText(left.entityId, right.entityId))
   characters.sort((left, right) => compareText(left.characterId, right.characterId))
@@ -1166,6 +1282,7 @@ async function compileV5Source(
     markdown,
   }
   const shared = {
+    ...(composition && { composedLayers: composition.composedLayers }),
     packId: manifest.packId,
     packVersion: manifest.packVersion,
     pluginLocks: pluginLocks(WORLD_PACK_CORE_PROFILES),
@@ -1206,6 +1323,17 @@ export class WorldPackCompilerV5 {
     options: WorldPackCompileOptionsV5 = { limitsProfile: WORLD_PACK_LIMITS_PROFILE_V2, interactionPackages: [] },
   ): Promise<CompiledWorldPackV5> {
     return await compileV5Source(sourceDirectory, options)
+  }
+
+  async compileComposite(
+    baseDirectory: string,
+    layerDirectories: readonly string[],
+    options: Omit<WorldPackCompileOptionsV5, 'layers'> = {
+      limitsProfile: WORLD_PACK_LIMITS_PROFILE_V2,
+      interactionPackages: [],
+    },
+  ): Promise<CompiledWorldPackV5> {
+    return this.compile(baseDirectory, { ...options, layers: layerDirectories })
   }
 
   /**
@@ -1333,7 +1461,12 @@ export class WorldPackCompilerV5 {
       { eventType: 'player.binding.upsert', eventVersion: 1, data: normalizedRuntime.playerBindings[0]! },
       { eventType: 'world.lifecycle-changed', eventVersion: 1, data: { lifecycleState: 'active' } },
     ]
-    return { manifest, manifestHash, genesisEvents, genesisHash: hashWorldJson('world-genesis-plan', genesisEvents) }
+    return {
+      manifest: pack.composedLayers ? immutableCopy(manifest) : manifest,
+      manifestHash,
+      genesisEvents,
+      genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
+    }
   }
 }
 
@@ -1392,6 +1525,19 @@ function validateInteractionTargets(pack: CompiledWorldPackV5): void {
   }
 }
 
+// Freeze owned data only. Parsed locks and runtime addresses can still belong to the caller.
+function immutableCopy<T extends WorldJsonValue>(value: T): T {
+  function freeze(item: WorldJsonValue) {
+    if (item && typeof item === 'object' && !Object.isFrozen(item)) {
+      for (const child of Object.values(item)) freeze(child)
+      Object.freeze(item)
+    }
+  }
+  const copy = structuredClone(value)
+  freeze(copy)
+  return copy
+}
+
 function verifyPack(input: unknown) {
   const pack = parseCompiledWorldPackV5(input)
   const { packHash: claimedHash, ...unsigned } = pack
@@ -1405,7 +1551,7 @@ function verifyPack(input: unknown) {
   const ordered = validateV2References(pack.content)
   validateOperationRecipients(pack)
   validateInteractionTargets(pack)
-  return { pack, ordered }
+  return { pack: pack.composedLayers ? immutableCopy(pack) : pack, ordered }
 }
 
 export function verifyCompiledWorldPackV5(input: unknown): CompiledWorldPackV5 {

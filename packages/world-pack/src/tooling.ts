@@ -25,10 +25,12 @@ export async function readStrictJson(path: string): Promise<import('@perspectra/
 export async function compileWorldPackSource(
   sourceDirectory: string,
   interactionPackages: readonly InteractionPackageDescription[] = [],
+  options?: { readonly layers?: readonly string[] },
 ): Promise<CompiledWorldPackV5> {
   return await new WorldPackCompilerV5().compile(sourceDirectory, {
     limitsProfile: WORLD_PACK_LIMITS_PROFILE_V2,
     interactionPackages,
+    ...(options?.layers === undefined ? {} : { layers: options.layers }),
   })
 }
 
