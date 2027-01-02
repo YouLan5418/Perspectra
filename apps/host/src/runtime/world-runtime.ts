@@ -906,6 +906,7 @@ export class WorldHostCore implements HostRuntime {
   #availableActions: NonNullable<HostState['availableActions']> = []
   #statusBar: HostState['statusBar']
   #statusTruth: HostState['statusTruth']
+  #components: HostState['components']
   #scene: ReturnType<PlayerReadout['scene']> | undefined
   #debug: Record<string, unknown> = {}
   #busy = false
@@ -1565,6 +1566,7 @@ export class WorldHostCore implements HostRuntime {
       transcript: this.#transcript,
       messages: this.#messages,
       items: this.#items,
+      ...(this.#components?.length ? { components: structuredClone(this.#components) } : {}),
       ...(this.#waitable ? { canWait: true } : {}),
       ...(this.#gameplay.pacing ? { pacing: { enabled: this.#pacingEnabled } } : {}),
       playerSettings: {
@@ -3153,7 +3155,7 @@ export class WorldHostCore implements HostRuntime {
     const idle = round.kind === 'idle'
     const contextWindow = this.#decisions.find(decision => decision.shortTermAfterSeq)?.shortTermAfterSeq
     const mergedQueries = (() => {
-      const defaults = createCharacterRecallQueries(store, this.#address)
+      const defaults = createCharacterRecallQueries(store, this.#address, this.#worldQueryOptions())
       if (!this.#options.queries?.size) return defaults
       return new Map<string, TurnQuery>([...defaults, ...this.#options.queries])
     })()
@@ -3170,10 +3172,13 @@ export class WorldHostCore implements HostRuntime {
         !this.#gameplay.modules &&
         !this.#gameplay.status?.hasRoundHook &&
         !this.#gameplay.status?.statuses.length &&
+        !this.#entities.entityTemplates?.length &&
+        !this.#entities.entities.some(entity => entity.access !== undefined || entity.parent !== undefined) &&
         !this.#generated?.gameplay.some(
           definition =>
             definition.onCycleEnd ||
             definition.physicalEffects ||
+            definition.components?.length ||
             definition.states?.some(state => state.owner === 'public'),
         )
       return bindTurn({
@@ -3456,6 +3461,28 @@ export class WorldHostCore implements HostRuntime {
     if (!firstOpen || this.#modulesInForce.wakeups) writePluginSet(directory, current)
   }
 
+  #worldQueryOptions() {
+    return {
+      manifest: this.#entities,
+      ...(this.#generated?.gameplay ? { gameplay: this.#generated.gameplay } : {}),
+      readKnownComponents: ({
+        history,
+        actorId,
+        targetKind,
+        targetId,
+      }: {
+        readonly history: readonly StoredWorldEvent[]
+        readonly actorId: CharacterId
+        readonly targetKind: 'entity' | 'location'
+        readonly targetId: string
+      }) =>
+        this.#gameplay
+          .knownComponents(history, actorId)
+          .filter(entry => entry.target.kind === targetKind && entry.target.id === targetId)
+          .map(({ key, label, value, current }) => ({ key, label, value, current })),
+    }
+  }
+
   /** A player's story must not silently go to a different model, so a channel that cannot open stops the world. */
   async #openLlm(storage: PluginStorageOwners, requiredLlmId: string | undefined): Promise<void> {
     const adapter = this.#options.plugins.llmTransport
@@ -3466,9 +3493,10 @@ export class WorldHostCore implements HostRuntime {
         inspector: this.#inspector,
         // Only public built-ins may survive a change of grant. Never pass their readers
         // or a declaration shadowed by a plugin into the static tool list.
-        cachedQueries: [...createCharacterRecallQueries(this.#refreshStore, this.#address)].flatMap(
-          ([name, { description, schema }]) =>
-            this.#options.queries?.has(name) ? [] : [{ name, description, schema }],
+        cachedQueries: [
+          ...createCharacterRecallQueries(this.#refreshStore, this.#address, this.#worldQueryOptions()),
+        ].flatMap(([name, { description, schema }]) =>
+          this.#options.queries?.has(name) ? [] : [{ name, description, schema }],
         ),
         ...(this.#epochSettings
           ? {
@@ -3776,18 +3804,38 @@ export class WorldHostCore implements HostRuntime {
     }
     return current.map(item => {
       const id = String(item.entityId),
-        holderId = item.holderId as string | null
+        holderId = item.holderId as string | null,
+        parent = item.parent as { kind: 'location' | 'character' | 'entity'; id: string } | undefined,
+        access = item.access as { open: boolean; transparent: boolean } | undefined,
+        reachable = typeof item.reachable === 'boolean' ? item.reachable : undefined,
+        itemName = typeof item.name === 'string' ? item.name : undefined
       return {
         id,
-        name: this.#entityNames.get(id) ?? id,
+        name: this.#entityNames.get(id) ?? itemName ?? id,
         kind: String(item.kind),
         where:
           holderId === this.#playerId ? ('held' as const) : holderId === null ? ('here' as const) : ('with' as const),
         ...(holderId === null || holderId === this.#playerId
           ? {}
           : { holderId, holderName: this.#names.get(holderId) ?? holderId }),
+        ...(parent === undefined ? {} : { parent }),
+        ...(access === undefined ? {} : { access }),
+        ...(reachable === undefined ? {} : { reachable }),
       }
     })
+  }
+
+  #projectPlayerComponents(events: readonly StoredWorldEvent[]): HostState['components'] {
+    const known = this.#gameplay.knownComponents(events, this.#playerId)
+    return known.length
+      ? known.map(({ target, key, label, value, current }) => ({
+          target: { kind: target.kind, id: target.id },
+          key,
+          label,
+          value,
+          current,
+        }))
+      : undefined
   }
 
   #projectPlayerReadout(
@@ -3861,6 +3909,7 @@ export class WorldHostCore implements HostRuntime {
     const displayView = this.#llm.display ? await this.#llm.display(view) : view
     if (this.#round !== round) return
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
+    this.#components = this.#projectPlayerComponents(events)
     if (this.#gameplay.activity)
       this.#projectActivity(
         activityWorldFromEvents(this.#refreshScenes, this.#address, head.headSeq, events, this.#entities),
@@ -3930,6 +3979,7 @@ export class WorldHostCore implements HostRuntime {
       this.#statusTruth = projected.statusTruth
     }
     this.#projectPlayerReadout(displayView, events, scene.observerIds)
+    this.#components = this.#projectPlayerComponents(events)
     this.#scene = this.#readout.scene(view, scene.observerIds, events, this.#names, this.#locationNames)
     if (
       this.#gameplay.communication &&

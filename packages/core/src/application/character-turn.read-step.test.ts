@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { brandId, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
+import { brandId, hashWorldJson, type WorldEventDraft, type WorldJsonObject } from '@perspectra/sdk/contracts'
 import * as kernel from '@perspectra/core/kernel'
 import { CharacterRuntimeAvailabilityService, WorldStore, WriterLeaseService } from '@perspectra/core/store'
 import {
@@ -10,7 +10,7 @@ import {
   createCharacterWorldQueries,
 } from '../../../../apps/host/src/runtime/character-recall-queries.ts'
 import { basicInteractionPackage, frozenInteractionWorld } from '../../../../tests/fixtures/frozen-interaction-world.ts'
-import { objectFact, objectPerception, worldFactIndex } from '../kernel/world-fact-index.ts'
+import { objectFact } from '../kernel/world-fact-index.ts'
 import { CharacterTurn, type TurnQuery } from './character-turn.ts'
 import { executeWorldRound } from './world-round-execution.ts'
 
@@ -40,8 +40,24 @@ async function fixture(open = true, transparent = false) {
     store.close()
     rmSync(root, { recursive: true, force: true })
   })
-  const world = frozenInteractionWorld()
-  const { manifest } = world
+  const baseWorld = frozenInteractionWorld()
+  const manifest = {
+    ...baseWorld.manifest,
+    entityTemplates: [{ templateId: 'fixture', kind: '容器' }],
+  }
+  const manifestHash = hashWorldJson('compiled-world-manifest', manifest)
+  const genesisEvents = baseWorld.genesisEvents.map(event =>
+    event.eventType === 'world.manifest-locked'
+      ? { ...event, data: { ...(event.data as WorldJsonObject), manifestHash } }
+      : event,
+  )
+  const world = {
+    ...baseWorld,
+    manifest,
+    manifestHash,
+    genesisEvents,
+    genesisHash: hashWorldJson('world-genesis-plan', genesisEvents),
+  }
   const { address } = manifest
   new kernel.WorldBootstrap(store, false, new kernel.FrozenInteractionRulebook([basicInteractionPackage])).activate(
     world,
@@ -67,22 +83,6 @@ async function fixture(open = true, transparent = false) {
       data: { entityId, templateId: 'fixture', kind, parent: { ...parent }, ...(access && { access: { ...access } }) },
     })),
   )
-  // M1 尚未折叠新事件时，只补充测试对象，视野与可达性仍由真实内核计算。
-  if (!worldFactIndex(store.readEventPrefix(address)).object(box)) {
-    vi.spyOn(kernel, 'worldFactIndex').mockImplementation(events => {
-      const facts = worldFactIndex(events)
-      const objects = new Map(rows.map(row => [row.entityId, row]))
-      if (events.some(event => event.eventType === 'entity.access-changed'))
-        objects.set(box, objectFact(box, '盒子', ground, { open: false, transparent }))
-      const object = (id: string) => objects.get(id) ?? facts.object(id)
-      return {
-        ...facts,
-        object,
-        objects: () => [...facts.objects(), ...objects.values()],
-        ...objectPerception(object, facts.location),
-      }
-    })
-  }
   const queries = new Map(createCharacterWorldQueries(store, address))
   const read = async (ops: WorldJsonObject[], between?: () => Promise<unknown>) => {
     const before = store.head(address)

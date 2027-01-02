@@ -439,6 +439,17 @@ export function projectPlayerView(state: HostState): PlayerView {
         }
       : {}),
     items: (state.items ?? []).map(item => ({ ...item })),
+    ...(state.components?.length
+      ? {
+          components: state.components.map(({ target, key, label, value, current }) => ({
+            target: { kind: target.kind, id: target.id },
+            key,
+            ...(label === undefined ? {} : { label }),
+            value,
+            ...(current === undefined ? {} : { current }),
+          })),
+        }
+      : {}),
     ...(state.messages?.length ? { messages: state.messages } : {}),
     history: projectPlayerHistory(state.transcript),
     actions,

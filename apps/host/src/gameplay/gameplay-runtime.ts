@@ -56,13 +56,16 @@ import {
 import {
   currentLocation,
   MAX_CONTAINER_DEPTH,
+  MAX_CONTAINER_DIRECT_CHILDREN,
+  MAX_CREATED_ENTITIES_PER_ACTION,
+  MAX_LIVE_ENTITIES,
+  worldFactIndex,
   type ObjectParent,
-  type CompiledWorldManifest,
   type RulebookEvent,
   type RulebookResolution,
   type RulebookResolver,
 } from '@perspectra/core/kernel'
-import { foldEvents, withDrafts, type ComponentTarget } from '@perspectra/core/store'
+import { withDrafts, type ComponentTarget } from '@perspectra/core/store'
 import { ComponentState } from './component-state.ts'
 import {
   StatusState,
@@ -73,7 +76,7 @@ import {
   statusSnapshot,
   type StatusSource,
 } from './status-state.ts'
-import { componentVisibility, statusPlaceView, type GameplayObject } from './world-view.ts'
+import { componentVisibility, statusPlaceView } from './world-view.ts'
 import {
   bindStateReferences,
   unlinkStateReferences,
@@ -90,6 +93,7 @@ import {
   activityProgress,
   waitingForLiveChild,
   assertPhysicalEffects,
+  deterministicEntityId,
   itemIsReachable,
   adjudicateItemChanges,
   ruledItemChanges,
@@ -209,54 +213,6 @@ function stableId(value: string): void {
     throw new TypeError('GAMEPLAY_ID_INVALID: expected a stable identifier')
 }
 
-// M1 的物理索引尚不含动态事件。只在使用对象效果或组件时读取这一候选前缀。
-function gameplayObjects(manifest: CompiledWorldManifest) {
-  const specs = new Map(manifest.entities.map(row => [row.entityId, row]))
-  return foldEvents<Map<string, GameplayObject | null>>((previous, events, start) => {
-    let objects = previous ?? new Map<string, GameplayObject | null>()
-    for (let i = start; i < events.length; i++) {
-      const event = events[i]!
-      if (!event.eventType.startsWith('entity.')) continue
-      const row = event.data as WorldJsonObject
-      const id = row.entityId as string
-      const old = objects.get(id)
-      if (old === null) continue
-      let next: GameplayObject | null
-      if (event.eventType === 'entity.created' || event.eventType === 'entity.upsert') {
-        if (old) continue
-        const spec = specs.get(id)
-        const templateId = (row.templateId as string | undefined) ?? spec?.templateId
-        const access = (row.access as GameplayObject['access']) ?? spec?.access
-        const parent =
-          (row.parent as ObjectParent | undefined) ??
-          spec?.parent ??
-          (typeof row.holderId === 'string'
-            ? ({ kind: 'character', id: row.holderId } as const)
-            : ({ kind: 'location', id: row.locationId as string } as const))
-        next = { parent, ...(templateId && { templateId }), ...(access && { access }) }
-      } else if (!old) continue
-      else if (event.eventType === 'entity.removed') next = null
-      else if (event.eventType === 'entity.reparented')
-        next = { ...old, parent: row.toParent as unknown as ObjectParent }
-      else if (event.eventType === 'entity.access-changed' && old.access)
-        next = { ...old, access: { ...old.access, open: row.toOpen as boolean } }
-      else if (event.eventType === 'entity.taken' || event.eventType === 'entity.transferred') {
-        const holder = event.eventType === 'entity.taken' ? row.characterId : row.toHolderId
-        next = {
-          ...old,
-          parent:
-            typeof holder === 'string'
-              ? { kind: 'character', id: holder }
-              : { kind: 'location', id: row.toLocationId as string },
-        }
-      } else continue
-      if (objects === previous) objects = new Map(objects)
-      objects.set(id, next)
-    }
-    return objects
-  })
-}
-
 interface AffordanceViews {
   project(module: Module): WorldJsonObject
   world(): WorldJsonObject
@@ -268,10 +224,6 @@ interface AffordanceViews {
 export class GameplayRuntime {
   readonly #modules = new Map<string, Module>()
   readonly #components = new Map<Module, ComponentState>()
-  #readObjects?: ReturnType<typeof gameplayObjects>
-  #objects(events: readonly RulebookEvent[]) {
-    return (this.#readObjects ??= gameplayObjects(this.options.manifest))(events)
-  }
   #stateLinks: ReturnType<typeof bindStateReferences> = new Map()
   readonly #writeOrigins = new WeakMap<WorldEventDraft, ReadonlyMap<string, string>>()
   readonly #characterIds: ReadonlySet<string>
@@ -773,8 +725,8 @@ export class GameplayRuntime {
     return [...this.#modules.values()].flatMap(module => module.state.known(events, observerId))
   }
   #visibility(events: readonly RulebookEvent[], observerId: string) {
-    const objects = this.#objects(events)
-    return componentVisibility(id => objects.get(id) ?? undefined, observerId, currentLocation(events, observerId))
+    const facts = worldFactIndex(events)
+    return componentVisibility(id => facts.object(id), observerId, facts.location(observerId))
   }
   // 规则只读取自己声明且行动者获知的组件，派生钩子共享的基础世界视图保持不变。
   #componentWorld(module: Module, events: readonly RulebookEvent[], actorId: CharacterId, world: WorldJsonObject) {
@@ -1685,9 +1637,9 @@ export class GameplayRuntime {
     const { actorId, actionId } = computation
     const { id: sourceModuleId, physicalEffects: rights } = module.definition
     const source = { characterId: actorId, interactionId: actionId, sourceModuleId }
-    const objects = this.#objects(prefix)
-    const location = currentLocation(prefix, actorId)
-    const reachable = componentVisibility(id => objects.get(id) ?? undefined, actorId, location, 'reachable')
+    const facts = worldFactIndex(prefix)
+    const location = facts.location(actorId)
+    const reachable = componentVisibility(id => facts.object(id), actorId, location, 'reachable')
     const canMove = (id: string) => rights?.entities?.includes(id) || reachable({ kind: 'entity', id })
     const parentFor = (parent: ObjectParent, moving?: string) => {
       statusExact(statusObject(parent), ['kind', 'id'])
@@ -1699,21 +1651,19 @@ export class GameplayRuntime {
         if (!this.#characterIds.has(id) || (id !== actorId && !rights?.characters?.includes(id)))
           throw new TypeError('GAMEPLAY_PARENT_CHARACTER_INVALID')
       } else if (kind === 'entity') {
-        if (!objects.get(id)?.access?.open || !canMove(id)) throw new TypeError('GAMEPLAY_CONTAINER_NOT_REACHABLE')
-        let count = 0
-        for (const item of objects.values()) if (item?.parent.kind === 'entity' && item.parent.id === id) count++
-        if (count >= 64) throw new RangeError('GAMEPLAY_CONTAINER_FULL')
+        if (!facts.object(id)?.access?.open || !canMove(id)) throw new TypeError('GAMEPLAY_CONTAINER_NOT_REACHABLE')
+        if (facts.childrenOf({ kind: 'entity', id }).length >= MAX_CONTAINER_DIRECT_CHILDREN)
+          throw new RangeError('GAMEPLAY_CONTAINER_FULL')
         // 移动子树时，最深的后代也必须在深度限制内。
         const checkDepth = (cursor: ObjectParent) => {
           for (let depth = 0; cursor.kind === 'entity'; depth++) {
-            const ancestor = objects.get(cursor.id)
+            const ancestor = facts.object(cursor.id)
             if (!ancestor?.access || depth >= MAX_CONTAINER_DEPTH) throw new TypeError('GAMEPLAY_CONTAINER_DEPTH')
             cursor = cursor.id === moving ? parent : ancestor.parent
           }
         }
         checkDepth(parent)
-        if (moving && objects.get(moving)?.access)
-          for (const item of objects.values()) if (item) checkDepth(item.parent)
+        if (moving && facts.object(moving)?.access) for (const item of facts.objects()) checkDepth(item.parent)
       } else throw new TypeError('GAMEPLAY_PARENT_INVALID')
       return { kind, id }
     }
@@ -1728,12 +1678,11 @@ export class GameplayRuntime {
       if (!template || !rights?.createTemplates?.includes(templateId))
         throw new TypeError('GAMEPLAY_CREATE_NOT_DECLARED')
       const ordinal = computation.creations ?? 0
-      if (ordinal >= 8 || [...objects.values()].filter(Boolean).length >= 512)
+      if (ordinal >= MAX_CREATED_ENTITIES_PER_ACTION || facts.liveObjectCount() >= MAX_LIVE_ENTITIES)
         throw new RangeError('GAMEPLAY_CREATE_LIMIT')
       computation.creations = ordinal + 1
-      const entityId =
-        'entity:' + hashWorldJson('v2-dynamic-entity-id/v1', { actionId, ordinal, sourceModuleId }).slice(7, 23)
-      if (objects.has(entityId)) throw new TypeError('GAMEPLAY_ENTITY_ID_REUSED')
+      const entityId = deterministicEntityId({ actionId, ordinal, sourceModuleId })
+      if (facts.object(entityId) || facts.isTombstone(entityId)) throw new TypeError('GAMEPLAY_ENTITY_ID_REUSED')
       const name = effect.name ?? template.name
       const access = effect.access ?? template.access
       if (access !== undefined) {
@@ -1756,7 +1705,7 @@ export class GameplayRuntime {
       }
     }
     const { entityId } = effect
-    const entity = objects.get(entityId)
+    const entity = facts.object(entityId)
     if (!entity) throw new TypeError('GAMEPLAY_ENTITY_NOT_LIVE')
     const { parent, templateId, access } = entity
     const fromParent = { ...parent }
@@ -1779,9 +1728,8 @@ export class GameplayRuntime {
         !(rights?.removeEntities?.includes(entityId) || (templateId && rights?.removeTemplates?.includes(templateId)))
       )
         throw new TypeError('GAMEPLAY_REMOVE_NOT_DECLARED')
-      for (const item of objects.values())
-        if (item?.parent.kind === 'entity' && item.parent.id === entityId)
-          throw new TypeError('GAMEPLAY_CONTAINER_NOT_EMPTY')
+      if (facts.childrenOf({ kind: 'entity', id: entityId }).length > 0)
+        throw new TypeError('GAMEPLAY_CONTAINER_NOT_EMPTY')
       return { eventType: 'entity.removed', eventVersion: 1, data: { ...source, entityId, fromParent } }
     }
     if (!canMove(entityId)) throw new TypeError('GAMEPLAY_ITEM_NOT_REACHABLE')
@@ -1843,14 +1791,14 @@ export class GameplayRuntime {
           const state = this.#components.get(module)
           if (!state) throw new TypeError('GAMEPLAY_COMPONENT_NOT_OWNED')
           const prefix = withDrafts(computation.events, events)
-          const objects = this.#objects(prefix)
+          const facts = worldFactIndex(prefix)
           const scene = effect.reveals?.length ? this.#scene(prefix, computation.actorId) : []
           const recipients = computation.recipients.filter(id => scene.includes(id))
-          const object = (id: string) => objects.get(id) ?? undefined
+          const object = (id: string) => facts.object(id)
           const reveals = state.validateEvent(prefix, effect, recipients, {
             locationIds: this.#locationIds,
             object,
-            visibleTo: (id, target) => componentVisibility(object, id, currentLocation(prefix, id))(target),
+            visibleTo: (id, target) => componentVisibility(object, id, facts.location(id))(target),
           })
           const source =
             sourceCycleId !== undefined

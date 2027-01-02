@@ -50,6 +50,10 @@ export class WorldAdapters {
     return this.native ? mergeKnownStatus(legacy, this.native.known(events, actorId)) : legacy
   }
 
+  knownComponents(events: readonly RulebookEvent[], actorId: string) {
+    return this.native?.knownComponents(events, actorId) ?? []
+  }
+
   rulebooks(worldPath: string, includeGameplay = true): RulebookRegistry {
     const { address, playerId } = this.world
     const native = includeGameplay ? this.native : undefined
@@ -85,8 +89,8 @@ export class WorldAdapters {
 
   /** What this character knows of the pack's state and author knowledge, ahead of a decision. */
   statusContext<T extends MemoryRequest>(request: T, characterId: string): T {
-    if (this.status) {
-      const events = this.world.statusHistory()
+    const events = this.status || this.native ? this.world.statusHistory() : undefined
+    if (this.status && events) {
       const known = this.status.known(events, characterId)
       const statusChanges = publicStatusChanges(
         this.status,
@@ -102,6 +106,18 @@ export class WorldAdapters {
           knownStatusNote: KNOWN_STATUS_NOTE,
           ...(statusChanges.length ? { statusChanges: statusChanges as unknown as WorldJsonObject[] } : {}),
         },
+      }
+    }
+    if (events) {
+      const knownComponents = this.knownComponents(events, characterId)
+      if (knownComponents.length) {
+        request = {
+          ...request,
+          context: {
+            ...request.context,
+            knownComponents: knownComponents as unknown as WorldJsonObject[],
+          },
+        }
       }
     }
     return request

@@ -82,7 +82,12 @@ export interface HostState {
     readonly where: 'held' | 'here' | 'with'
     readonly holderId?: string
     readonly holderName?: string
+    readonly parent?: { readonly kind: 'location' | 'character' | 'entity'; readonly id: string }
+    readonly access?: { readonly open: boolean; readonly transparent: boolean }
+    readonly reachable?: boolean
   }[]
+  /** 仅包含 Host 已按玩家权限裁剪的对象与地点组件。 */
+  readonly components?: import('@perspectra/frontend').PlayerView['components']
   /** The player may let a round pass now (`host:wait`). */
   readonly canWait?: boolean
   readonly world: {
