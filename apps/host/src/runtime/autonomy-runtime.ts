@@ -216,9 +216,10 @@ export class AutonomyRuntime {
     const events = history.slice(cached?.through ?? 0)
     // A round the player let pass is their turn too, whatever the role's triggers: it is how they yield time.
     const pause = (e: StoredWorldEvent) =>
-      e.eventType === 'status.updated' &&
-      object(object(e.data).source).kind === 'round' &&
-      object(object(e.data).source).pause === true
+      (e.eventType === 'player-turn.recorded' && object(e.data).pause === true) ||
+      (e.eventType === 'status.updated' &&
+        object(object(e.data).source).kind === 'round' &&
+        object(object(e.data).source).pause === true)
     const actions = events.filter(
       e =>
         pause(e) ||

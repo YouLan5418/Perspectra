@@ -3,6 +3,7 @@ import {
   currentLocation,
   currentSceneStates,
   interactionFacts,
+  worldFactIndex,
   type CompiledWorldManifest,
   type RulebookEvent,
 } from '@perspectra/core/kernel'
@@ -20,15 +21,13 @@ export function statusPlaceView(
   actorId: string,
   entityIds: readonly string[],
 ): WorldJsonObject {
-  const facts = interactionFacts(events)
+  const facts = worldFactIndex(events)
   const locationId = facts.location(actorId) ?? null
   return {
     locationId,
     items: entityIds.flatMap(id => {
-      const item = facts.entity(id)
-      return item &&
-        (item.holderId === actorId ||
-          (item.holderId === null && item.locationId !== null && item.locationId === locationId))
+      const item = facts.object(id)
+      return item && facts.isObjectReachableBy(actorId, id, [])
         ? [{ entityId: id, kind: item.kind, holderId: item.holderId, locationId: item.locationId }]
         : []
     }),

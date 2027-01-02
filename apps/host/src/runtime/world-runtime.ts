@@ -130,7 +130,7 @@ import {
 export { providerFailureNotice } from './round-notices.ts'
 import type { ActivityDefinitionView, AutoStartEvaluation } from '@perspectra/sdk/contracts'
 import { pauseRounds } from '../gameplay/status-state.ts'
-import type { StatusDefinition, StatusOperation } from '@perspectra/sdk/contracts'
+import type { StatusDefinition, StatusOperation, StatusTruth } from '@perspectra/sdk/contracts'
 import type { AutonomousRole } from '@perspectra/sdk/contracts'
 import { readFileSync, realpathSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -415,9 +415,22 @@ export class WorldHostCore implements HostRuntime {
       statusOperations: () => this.#gameplay.status?.inspectOperations(actions) ?? null,
       hasGameplayStatus: (pluginId, key) =>
         this.#generated?.gameplayData[pluginId]?.statuses.some(status => status.key === key) ?? false,
-      statusTruth: events =>
-        this.#gameplay.status?.truth(events) ??
-        (this.#generated?.gameplay.some(d => d.states?.length) ? this.#gameplay.native?.truth(events) : undefined),
+      statusTruth: events => {
+        const legacy = this.#gameplay.status?.truth(events)
+        const native =
+          legacy || this.#generated?.gameplay.some(d => d.states?.length)
+            ? this.#gameplay.native?.truth(events)
+            : undefined
+        if (!legacy && !native) return undefined
+        const merged: StatusTruth = { public: { ...legacy?.public, ...native?.public }, characters: {} }
+        for (const part of [legacy, native]) {
+          if (!part) continue
+          for (const [id, own] of Object.entries(part.characters)) {
+            if (Object.keys(own).length) merged.characters[id] = { ...merged.characters[id], ...own }
+          }
+        }
+        return merged
+      },
       activityStates: events => this.#gameplay.activity?.debugStates(events) ?? [],
       pacing: () => this.#gameplay.pacing?.lastDecision ?? null,
       pacingDiagnostics: () => this.#gameplay.pacing?.inspect(this.#pacingEnabled) ?? null,

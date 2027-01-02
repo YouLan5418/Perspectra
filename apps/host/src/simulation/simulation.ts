@@ -979,6 +979,8 @@ export class LensSimulation {
   }
   #line(eventType: string, data: WorldJsonObject): Omit<LensTraceLine, 'seq'> | undefined {
     switch (eventType) {
+      case 'player-turn.recorded':
+        return { kind: 'round-hook', text: '回合结束：无变化' }
       case 'action.resolved': {
         const actorId = String(data.actorId)
         return data.accepted === true
