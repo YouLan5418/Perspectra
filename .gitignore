@@ -12,12 +12,13 @@ lib/
 .idea/
 .workbuddy/
 .zcode/
+.claude/
 preset/
 pic/
 
-# Browser automation scratch output; final evidence belongs in its .tmp experiment.
+# Browser automation and temporary run outputs stay off Git.
 .playwright-cli/
-output/playwright/
+output/
 
 .superpowers/
 apps/launcher/dist-creator/
